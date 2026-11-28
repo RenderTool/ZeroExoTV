@@ -7,7 +7,6 @@
 import type {
   WorkbenchShot,
   WorkbenchShotCache,
-  WorkbenchShotGuide,
   WorkbenchShotVersion,
 } from '@/features/canvas-nodes/storyboard/workbench-types.js';
 
@@ -88,7 +87,9 @@ export function selectShotVersion(shot: WorkbenchShot, versionId: string): Parti
   };
 }
 
-/** 版本输入条件复原：提示词 + 参考槽（按 storageKey 对齐现有槽位）+ 引导 */
+/** 版本输入条件复原：提示词 + 参考槽（按 storageKey 对齐现有槽位）。
+ *  引导不动——引导是跨段衔接的运行时状态，写回历史 guide 会把手动引导与衔接图标
+ *  一起强行点亮（2026-11-29 用户报障「切片段后衔接被强制关联」），切版本只看输入条件。 */
 function restoreVersionInputs(shot: WorkbenchShot, version: WorkbenchShotVersion): Partial<WorkbenchShot> {
   const patch: Partial<WorkbenchShot> = {};
   if (typeof version.prompt === 'string' && version.prompt && version.prompt !== shot.imagePrompt) {
@@ -97,34 +98,7 @@ function restoreVersionInputs(shot: WorkbenchShot, version: WorkbenchShotVersion
   if (version.referenceKeys) {
     patch.references = restoreReferences(shot, version.referenceKeys);
   }
-  if (version.guide) {
-    patch.guide = restoreGuide(shot, version);
-  } else if (version.guideFrames === 0 && shot.guide) {
-    patch.guide = undefined;
-  }
   return patch;
-}
-
-/**
- * 版本里的 guide 只有 id / frames / sha256 / localKey，没有预览来源；
- * 复原时不能整块覆盖列表头的 guide，否则引导槽会丢 storageKey 变成「资产无存储键」。
- * 同一条引导（同 id）→ 保留原有预览字段；换了一条 → 预览回落到该版本自己的产物视频。
- */
-function restoreGuide(shot: WorkbenchShot, version: WorkbenchShotVersion): WorkbenchShot['guide'] {
-  const guide = version.guide!;
-  const current = shot.guide;
-  const sameId = current?.id === guide.id;
-  const fromVersion = guide as Partial<WorkbenchShotGuide>;
-  return {
-    ...(current ?? {}),
-    ...fromVersion,
-    id: guide.id,
-    storageKey: sameId
-      ? current?.storageKey
-      : (version.storageKey || shot.media?.storageKey || current?.storageKey),
-    url: sameId ? current?.url : undefined,
-    title: current?.title ?? fromVersion.title ?? guide.id,
-  };
 }
 
 /** 按提交快照复原参考槽：同 storageKey 保留原槽位元数据，快照里有但现已摘下的补最小占位 */

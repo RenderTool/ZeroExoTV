@@ -109,7 +109,7 @@ describe('片段缓存版本', () => {
     expect(merged.cache?.versions.some((v) => v.id === 'ver-legacy-s1')).toBe(true);
   });
 
-  it('切历史版本复原当时的提交现场：提示词、参考槽挂载、引导', () => {
+  it('切历史版本复原当时的提交现场：提示词、参考槽挂载', () => {
     let s = shot({
       imagePrompt: '现在的提示词',
       references: [{ id: 'r-keep', kind: 'image', title: '长老', storageKey: 'cas:elder.png', slotNo: 1 }],
@@ -129,7 +129,6 @@ describe('片段缓存版本', () => {
     const patch = selectShotVersion(s, 'ver_1')!;
     const next = { ...s, ...patch } as WorkbenchShot;
     expect(next.imagePrompt).toBe('# 第一版\n\n营地全景');
-    expect(next.guide?.id).toBe('gd_old');
     expect(next.references?.map((r) => r.storageKey)).toEqual(['cas:elder.png', 'cas:baby.png']);
     // 快照里有、现已摘下的槽位补占位，不丢挂载
     expect(next.references?.[1]?.title).toBe('baby.png');
@@ -137,44 +136,25 @@ describe('片段缓存版本', () => {
     expect(next.references?.[0]?.title).toBe('长老');
   });
 
-  it('切版本复原引导：同一条引导保留预览来源，不再报「资产无存储键」', () => {
+  it('切历史版本不动引导与衔接：历史 guide 不会被写回把衔接强行点亮', () => {
     const s = shot({
-      guide: { id: 'gd_same', frames: 22, title: '片段视频', storageKey: 'cas:prev.mp4', url: 'http://x/prev.mp4' },
-      media: { storageKey: 'cas:cur.mp4', source: 'generated', createdAt: '2026-11-15T02:00:00.000Z' },
+      guide: { id: 'gd_now', frames: 22, storageKey: 'cas:cur.mp4' },
+      continuation: { enabled: false },
     });
     const merged = {
       ...s,
       ...mergeShotVersion(s, version({
-        id: 'ver_1',
-        storageKey: 'cas:v1.mp4',
-        guide: { id: 'gd_same', frames: 22, sha256: 'abc' },
-        createdAt: '2026-11-15T01:00:00.000Z',
+        id: 'ver_old',
+        storageKey: 'cas:old.mp4',
+        guide: { id: 'gd_old', frames: 22 },
+        guideFrames: 0,
+        createdAt: '2026-11-10T00:00:00.000Z',
       })),
     } as WorkbenchShot;
-    const next = { ...merged, ...selectShotVersion(merged, 'ver_1') } as WorkbenchShot;
-    expect(next.guide?.id).toBe('gd_same');
-    expect(next.guide?.storageKey).toBe('cas:prev.mp4');
-    expect(next.guide?.title).toBe('片段视频');
-  });
-
-  it('切到另一条引导：预览回落到该版本产物，不沿用别的视频', () => {
-    const s = shot({
-      guide: { id: 'gd_a', frames: 22, storageKey: 'cas:a.mp4', url: 'http://x/a.mp4' },
-      media: { storageKey: 'cas:cur.mp4', source: 'generated', createdAt: '2026-11-15T02:00:00.000Z' },
-    });
-    const merged = {
-      ...s,
-      ...mergeShotVersion(s, version({
-        id: 'ver_2',
-        storageKey: 'cas:v2.mp4',
-        guide: { id: 'gd_b', frames: 22 },
-        createdAt: '2026-11-15T01:00:00.000Z',
-      })),
-    } as WorkbenchShot;
-    const next = { ...merged, ...selectShotVersion(merged, 'ver_2') } as WorkbenchShot;
-    expect(next.guide?.id).toBe('gd_b');
-    expect(next.guide?.storageKey).toBe('cas:v2.mp4');
-    expect(next.guide?.url).toBeUndefined();
+    const next = { ...merged, ...selectShotVersion(merged, 'ver_old') } as WorkbenchShot;
+    expect(next.guide?.id).toBe('gd_now');
+    expect(next.guide?.storageKey).toBe('cas:cur.mp4');
+    expect(next.continuation?.enabled).toBe(false);
   });
 
   it('切版本不动没有快照信息的输入（存量版本不猜）', () => {
