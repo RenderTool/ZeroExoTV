@@ -267,7 +267,7 @@ function chainCanvasIdOf(ids: string[]): string {
   return `scchain${(h >>> 0).toString(36)}${sorted.length}`;
 }
 
-function HistoryCard({ asset, visible, selected, selectMode, onToggleSelect, onPromote, onDownload, onSetCover, onMove, onSendVideo, onSendGuide, onSendCanvas, onRename, onDelete, onEdit, onSetCategory, cover, versionLabel, theme, t }: {
+function HistoryCard({ asset, visible, selected, selectMode, onToggleSelect, onPromote, onDownload, onSetCover, onMove, onSendVideo, onSendGuide, onSendCanvas, onRename, onDelete, onEdit, cover, versionLabel, theme, t }: {
   asset: Asset;
   visible: boolean;
   /** 多选模式：是否选中 */
@@ -837,19 +837,8 @@ function HistoryCard({ asset, visible, selected, selectMode, onToggleSelect, onP
                       label: t('assetLibrary.moveToSegment', { defaultValue: '移动到…' }),
                       onClick: () => onMove?.(),
                     }] : []),
-                    // 2026-11-19 用户口径：历史分类与主体库同一套（角色/场景/道具/备选），
-                    // 卡片上给同款「改类型」，写回资产记录 data.subjectKind。
-                    {
-                      key: 'kind',
-                      icon: <UserRound size={13} />,
-                      label: t('assetLibrary.changeKind', { defaultValue: '改类型' }),
-                      children: [
-                        { key: 'kind:character', label: t('subject.kindCharacter', { defaultValue: '角色' }), onClick: () => void onSetCategory?.('character') },
-                        { key: 'kind:scene', label: t('subject.kindScene', { defaultValue: '场景' }), onClick: () => void onSetCategory?.('scene') },
-                        { key: 'kind:prop', label: t('subject.kindProp', { defaultValue: '道具' }), onClick: () => void onSetCategory?.('prop') },
-                        { key: 'kind:other', label: t('subject.kindCandidate', { defaultValue: '备选' }), onClick: () => void onSetCategory?.('other') },
-                      ],
-                    },
+                    // 2026-11-29 用户口径：历史卡上的「改类型」没有实际用途（分镜历史不按角色/场景归类），下线该项；
+                    // 分类归属仍在主体库维护。
                     ...(onRename ? [{ key: 'rename', icon: <Pencil size={13} />, label: t('assetLibrary.rename', { defaultValue: '重命名' }), onClick: onRename }] : []),
                     ...(onDelete ? [{ key: 'delete', danger: true, icon: <Trash2 size={13} />, label: t('common.delete', { defaultValue: '删除' }), onClick: onDelete }] : []),
                   ],

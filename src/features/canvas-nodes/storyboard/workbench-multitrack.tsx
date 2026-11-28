@@ -138,6 +138,12 @@ export interface WorkbenchMultiTrackProps {
    * 「运行」按钮注入「批量」之后。仅导演台宿主提供；缺省 = 出片页工具行零变化。
    */
   paramsButton?: React.ReactNode;
+  /**
+   * 2026-11-29 用户口径：工具行分两组，组间竖线隔开——
+   * 组 1（片段操作）= 添加 / 链接 / 删除 / 版本；组 2（生成）= 参数 / 运行。
+   * 「版本」单独注入，「删除」之后、竖线之前。
+   */
+  versionsButton?: React.ReactNode;
   runButton?: React.ReactNode;
 }
 
@@ -395,6 +401,7 @@ export const WorkbenchMultiTrack = memo(function WorkbenchMultiTrack({
   onDirectorCardWidthChange,
   onDirectorPlay,
   paramsButton,
+  versionsButton,
   runButton,
 }: WorkbenchMultiTrackProps): ReactElement {
   const { t } = useTranslation();
@@ -853,10 +860,16 @@ export const WorkbenchMultiTrack = memo(function WorkbenchMultiTrack({
           ) : null}
           {/* 分割入口整项删除（2026-11-05 调整：右键菜单/工具栏/快捷键入口全清，数据逻辑 onSplitShot 不动） */}
           <RailIconButton icon={<Trash2 size={15} />} label={t('workbench.multitrack.delete', '删除')} title="删除选中片段" onClick={handleDeleteShot} disabled={!timeline.activeShotId || !timeline.onDeleteShot} color={C.text} />
-          {/* 2026-11-04 参数合并（约定）+ 2026-11-05 二调（批量按钮置于运行左侧）：
-              工具行顺序 = 添加/链接/删除/参数/批量/运行；「参数」（浮层面板，无边框）在「删除」之后，
-              「运行」（主行动实心）紧邻「批量」右侧；裸控件不再出现在导轨上。
-              仅导演台宿主提供 paramsButton/runButton，出片页工具行零变化。 */}
+          {/* 2026-11-29 用户口径：组 1 = 添加 / 链接 / 删除 / 版本；组 2 = 参数 / 运行，两组之间竖线隔开 */}
+          {versionsButton}
+          {(versionsButton || paramsButton || runButton) ? (
+            <span
+              data-rail-toolbar-divider
+              aria-hidden
+              style={{ width: 1, height: 16, flexShrink: 0, margin: '0 6px', background: C.border }}
+            />
+          ) : null}
+          {/* 参数浮层面板（无边框）在竖线之后，与「运行」同组 */}
           {paramsButton}
           {batchEntry ? (
             /* 2026-11-04 第十一条B/C：「批量」= 打开批量运行面板（不再是勾选模式），图标+文字的普通按钮 */

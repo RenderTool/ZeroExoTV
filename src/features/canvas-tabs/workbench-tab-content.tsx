@@ -28,7 +28,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { App, Button, Checkbox, Modal, Select } from 'antd';
 import { useTheme } from '@zeroexo/plugin-theme';
-import { History, Link2, Link2Off, Palette, Star, Trash2, Square, ListVideo } from 'lucide-react';
+import { History, Link2, Link2Off, Palette, Star, Trash2 } from 'lucide-react';
 import { ConfirmDialog } from '@/shared/components/confirm-dialog.js';
 import { useCanvasTabStore } from './canvas-tab-store.js';
 import { useViewPrefsStore } from '@/shared/view-prefs.js';
@@ -635,81 +635,8 @@ export function WorkbenchTabContent(): React.ReactElement | null {
     () => (activeEpisodeKey ? (episodeGroups[activeEpisodeKey] ?? []) : shots),
     [activeEpisodeKey, episodeGroups, shots],
   );
-  /** 连播可用性看「封面版本」而不是 media 快照 */
-  const hasAnyCover = useMemo(() => visibleShots.some((s) => Boolean(shotCoverKey(s))), [visibleShots]);
-
-  /**
-   * 「连播」= 把本集所有片段的**封面**按轨道顺序连放一遍。
-   *
-   * 2026-11-18 用户实测两次纠错：
-   * 1) 取的是 `shot.media.storageKey` —— media 是历史快照，切过版本/设过封面后它可能不是封面，
-   *    连播就会播旧片；唯一口径是 `selectedShotVersion()`（cache.selectedVersionId 选中的版本）。
-   * 2) 起点用的是 activeShotId —— 停在中间段时点连播，前面的段永远不播，不是「所有片段」。
-   *    连播固定从第 1 段开始。
-   */
-  const [sequencePlaying, setSequencePlaying] = useState(false);
-  const [sequenceVideoKey, setSequenceVideoKey] = useState<string | undefined>(undefined);
-  /** 连播进度（1 基）：第几段 / 共几段 —— 舞台左上角「X / Y 段」角标（2026-11-19 用户要求） */
-  const [sequenceProgress, setSequenceProgress] = useState<{ index: number; total: number }>({ index: 0, total: 0 });
-  const sequenceTimer = useRef<number | null>(null);
-  /** 连播游标：真实 ended 事件与兜底定时器共用同一份 list/index */
-  const sequenceCursor = useRef<{ list: typeof visibleShots; index: number }>({ list: [], index: 0 });
-  /** 上次推进时间（防 ended 假触发的秒跳） */
-  const lastAdvanceAt = useRef(0);
-  const stopSequence = useCallback(() => {
-    if (sequenceTimer.current !== null) window.clearTimeout(sequenceTimer.current);
-    sequenceTimer.current = null;
-    sequenceCursor.current = { list: [], index: 0 };
-    setSequencePlaying(false);
-    setSequenceVideoKey(undefined);
-    setSequenceProgress({ index: 0, total: 0 });
-  }, []);
-  const playSequenceFrom = useCallback((list: typeof visibleShots, from: number): void => {
-    if (sequenceTimer.current !== null) window.clearTimeout(sequenceTimer.current);
-    sequenceTimer.current = null;
-    let i = from;
-    while (i < list.length && !shotCoverKey(list[i])) i += 1;
-    if (i >= list.length) { stopSequence(); return; }
-    const source = list[i]!;
-    // 用最新片段对象：连播途中生成落库/换封面，旧快照会继续播上一版
-    const shot = shotsRef.current.find((s) => s.id === source.id) ?? source;
-    const key = shotCoverKey(shot);
-    if (!key) { playSequenceFrom(list, i + 1); return; }
-    sequenceCursor.current = { list, index: i };
-    setSequenceProgress({ index: i + 1, total: list.length });
-    // 只换预览视频，不切 activeShot：避免提示词编辑器随片段切换被卸载触发 removeChild
-    setSequenceVideoKey(key);
-    setPreviewAutoPlayKey((k) => k + 1);
-    // 兜底：ended 事件没触发（源异常/无元数据）时仍按段长推进
-    sequenceTimer.current = window.setTimeout(() => {
-      sequenceTimer.current = null;
-      playSequenceFrom(list, i + 1);
-    }, Math.max(1, Number(shot.duration) || 5) * 1000 + 700);
-  }, [stopSequence]);
-  const playSequence = useCallback(() => {
-    setSequencePlaying(true);
-    // 只把「有封面版本」的片段纳入连播队列：段号 X / Y 的分母=真正会播的段数，
-    // 否则中途跳段会让角标数字跳变（2026-11-19 用户反馈）。
-    const playable = visibleShots.filter((s) => Boolean(shotCoverKey(s)));
-    playSequenceFrom(playable, 0);
-  }, [visibleShots, playSequenceFrom]);
-  /** 单段视频真实播完 → 立即切下一段（不靠定时器猜测） */
-  const advanceSequence = useCallback(() => {
-    // 连播防秒跳：ended 可能在重挂载/seek 时假触发，250ms 内的重复推进直接忽略，
-    // 否则一条 4 段 5s 的链路会在几百毫秒内跳完，看起来就是「连播没生效」。
-    const now = Date.now();
-    if (now - lastAdvanceAt.current < 250) return;
-    lastAdvanceAt.current = now;
-    if (sequenceTimer.current !== null) {
-      window.clearTimeout(sequenceTimer.current);
-      sequenceTimer.current = null;
-    }
-    const cursor = sequenceCursor.current;
-    if (!cursor.list.length) return;
-    playSequenceFrom(cursor.list, cursor.index + 1);
-  }, [playSequenceFrom]);
+  /** 2026-11-29 用户口径：连播不好用，先下线（不留开关与定时器），片段预览仍可单段循环播放 */
   useEffect(() => () => {
-    if (sequenceTimer.current !== null) window.clearTimeout(sequenceTimer.current);
     // 卸载后还留着待触发的写盘定时器 → 页面已切走、shots 已清空，绝不能再写盘
     if (persistTimerRef.current !== null) {
       window.clearTimeout(persistTimerRef.current);
@@ -1931,9 +1858,7 @@ export function WorkbenchTabContent(): React.ReactElement | null {
     && runView.segmentShotIds.includes(selectedShot.id);
   /** 当前段正在本次运行中重跑：旧成片必须让位给进度/实时帧 */
   const rerunningSelected = selectedInRun;
-  const completedVideoKey = sequenceVideoKey ?? (!rerunningSelected
-    ? shotCoverKey(selectedShot)
-    : undefined);
+  const completedVideoKey = !rerunningSelected ? shotCoverKey(selectedShot) : undefined;
   const previewFrame = comfyRun.preview;
   // 一作业一段时，插件每次内部的 segment_index 都是 1；必须优先用本次运行的段号，
   // 否则所有批量的实时帧都会被压到第 1 段。
@@ -2137,11 +2062,6 @@ export function WorkbenchTabContent(): React.ReactElement | null {
               : completedVideoKey ? 'done' : selectedShot.status === 'generating' ? 'generating' : 'idle',
             // 点击片段/片段缩略播放键 → 预览区从 0 起播（2026-11-07 用户反馈修复）
             autoPlayKey: previewAutoPlayKey,
-            // 连播：单段不循环，播完立刻切下一段（2026-11-16 用户反馈连播不推进）
-            sequenceChain: sequencePlaying,
-            onPlaybackEnded: advanceSequence,
-            sequenceIndex: sequenceProgress.index,
-            sequenceTotal: sequenceProgress.total,
             /* 2026-11-04 第十二条：预览占位只显示状态（单行文案+小图标），不回显提示词；
                状态跟随当前激活片段（selectedShot 切换即联动）。
                未生成 / 生成中（·detail 预留，dry-run 阶段无真实进度）/ 已生成 · Ns / 生成失败（+原因一行）。 */
@@ -2334,52 +2254,33 @@ export function WorkbenchTabContent(): React.ReactElement | null {
             // 拖拽（2026-11-04 实时预览，project-rules/specs/director-h3-workspace/drag-spec.md）：
             // 幽灵跟手 + 预览顺序实时让位 + 整段占位框；中点判定 ±8px 容差；drop 提交唯一一次
             onMoveShotBetweenTracks: handleMoveShotBetweenTracks,
-            // 2026-11-04 参数合并（约定）+ 2026-11-05 二调（参数按钮无外边线、批量置于运行左侧）：
-            // 裸控件收进「参数」浮层面板（无边框）；工具行顺序 = 添加/链接/删除/参数/批量/运行；
-            // 全界面唯一一份，提示词面板不再渲染
+            /* 2026-11-29 用户口径：工具行两组——组 1 = 添加 / 链接 / 删除 / 版本，
+               竖线，组 2 = 参数 / 运行。「版本」归片段操作组，「参数」与「运行」同组。 */
+            versionsButton: (
+              <button
+                type="button"
+                data-director-versions
+                onClick={() => void openVersions()}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 4, height: 25, padding: '0 8px',
+                  borderRadius: 5, fontSize: 11, flexShrink: 0, whiteSpace: 'nowrap', cursor: 'pointer',
+                  border: 0, outline: 'none', boxShadow: 'none', background: 'transparent', color: theme.toolbar.text,
+                }}
+              >
+                <History size={12} />
+                {t('director.versions', '版本')}
+              </button>
+            ),
             paramsButton: (
-              <>
-                <DirectorParamsButton
-                  shared={sharedParams}
-                  onSharedChange={updateSharedParams}
-                  subColor={theme.toolbar.textMuted}
-                  textColor={theme.toolbar.text}
-                />
-                <button
-                  type="button"
-                  data-director-versions
-                  onClick={() => void openVersions()}
-                  style={{
-                    display: 'inline-flex', alignItems: 'center', gap: 4, height: 25, padding: '0 8px',
-                    borderRadius: 5, fontSize: 11, flexShrink: 0, whiteSpace: 'nowrap', cursor: 'pointer',
-                    border: 0, outline: 'none', boxShadow: 'none', background: 'transparent', color: theme.toolbar.text,
-                  }}
-                >
-                  <History size={12} />
-                  {t('director.versions', '版本')}
-                </button>
-              </>
+              <DirectorParamsButton
+                shared={sharedParams}
+                onSharedChange={updateSharedParams}
+                subColor={theme.toolbar.textMuted}
+                textColor={theme.toolbar.text}
+              />
             ),
             runButton: (
               <>
-                <button
-                  type="button"
-                  disabled={!hasAnyCover}
-                  onClick={sequencePlaying ? stopSequence : playSequence}
-                  aria-label={sequencePlaying ? t('director.sequenceStop', '停止连播') : t('director.sequencePlay', '连续播放')}
-                  title={sequencePlaying ? t('director.sequenceStop', '停止连播') : t('director.sequencePlay', '从第 1 段开始，按轨道顺序把本集所有片段的封面连续播放一遍')}
-                  style={{
-                    display: 'inline-flex', alignItems: 'center', gap: 4, height: 25, padding: '0 8px',
-                    borderRadius: 5, fontSize: 11, flexShrink: 0, whiteSpace: 'nowrap',
-                    cursor: hasAnyCover ? 'pointer' : 'not-allowed',
-                    border: 0, outline: 'none', boxShadow: 'none', background: 'transparent',
-                    color: sequencePlaying ? theme.toolbar.accent : theme.toolbar.text,
-                    opacity: hasAnyCover ? 1 : 0.45,
-                  }}
-                >
-                  {sequencePlaying ? <Square size={12} /> : <ListVideo size={12} />}
-                  {sequencePlaying ? t('director.sequenceStopShort', '停止') : t('director.sequencePlayShort', '连播')}
-                </button>
                 {/* 2026-11-05 真实运行：运行中显示「取消」（POST /zeroexo/h3/cancel），
                     完成态显示摘要一行（排队位置 / 第 N 段 / 成功 N/M / 已保留 N 段） */}
                 {runPhaseActive && (
@@ -2417,7 +2318,7 @@ export function WorkbenchTabContent(): React.ReactElement | null {
                 ? toggleShotContinuity(shotId)
                 : trackMode === 'batch'
                   ? toggleRunSelection(shotId)
-                  : (() => { stopSequence(); selectShotAndPlay(shotId); })(),
+                  : selectShotAndPlay(shotId),
             onInsertAt: handleInsertAt,
             // 2026-11-05 导演台：不接 onTrim（时长不可拖拽，只来自参数）
             // 单删/批量删统一经 guardDeleteShots 把关：剩最后一个拒绝并轻提示（删不准到 0）
