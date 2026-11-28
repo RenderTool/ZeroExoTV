@@ -115,7 +115,7 @@ function Host({ projectId = PID }: { projectId?: string }): React.ReactElement {
       onChangeTree={changeTree}
       onUpdateItem={updateItem}
       onDeleteItem={deleteItem}
-      onAddSubject={() => addSubject('character')}
+      onAddSubject={(kind) => addSubject(kind ?? 'character')}
     />
   );
 }
@@ -206,6 +206,24 @@ describe('主体库整页「改类型」写回真实容器', () => {
     expect((document.querySelector('[data-subject-card-badge]') as HTMLElement).textContent).toBe('场景');
     const onDisk = await readStoryboardContainer(PID);
     expect((onDisk?.entities as Array<{ kind: string }>)[0]?.kind).toBe('scene');
+  });
+
+  it('「场景」分类下点「添加主体」：新建的必须是场景，不能被塞回角色导致分类里看不见', async () => {
+    seed(
+      { id: 'item-1', name: '东海龙王', kind: 'character', aliases: [], consistency: '', note: '', episodeIds: [], images: [], coverKey: null },
+      createSubjectTree('character', '东海龙王'),
+    );
+    useViewPrefsStore.setState((s) => ({ ...s, subjectLibrary: { ...s.subjectLibrary, activeKind: 'scene' } }));
+    render(createElement(AntdApp, null, createElement(Host)));
+
+    await waitFor(() => expect(document.querySelector('[data-subject-add]')).toBeTruthy());
+    fireEvent.click(document.querySelector('[data-subject-add]') as Element);
+    await settle();
+
+    const onDisk = await readStoryboardContainer(PID);
+    const entities = (onDisk?.entities ?? []) as Array<{ kind: string; name: string }>;
+    expect(entities.length).toBe(2);
+    expect(entities[1]?.kind).toBe('scene');
   });
 });
 

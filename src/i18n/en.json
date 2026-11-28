@@ -1277,6 +1277,15 @@
     "emptyAssetsHint": "Click the button above to add your first asset",
     "canvasAssetsGroup": "Canvas Assets",
     "storyboardAssetsGroup": "Storyboard Assets",
+    "drawerNav": {
+      "subject": "Subjects",
+      "directorHistory": "Shots",
+      "canvasHistory": "Canvas",
+      "library": "Assets",
+      "tasks": "Tasks",
+      "canvasStructure": "Layers",
+      "scriptMeta": "Info"
+    },
     "canvasHistoryTitle": "Canvas History",
     "directorHistoryTitle": "Storyboard History",
     "setSegmentCover": "Set as segment cover",

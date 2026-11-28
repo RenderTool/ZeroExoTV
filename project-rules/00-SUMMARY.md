@@ -15,8 +15,9 @@
 | C-06 | 生成引用链 / 同款 / 继续编辑（含尺寸与 CAS） | in-progress | [plans/2026-11-18-generation-replay-chain.md](plans/2026-11-18-generation-replay-chain.md) |
 | C-07 | 分镜与主体资产链路修复（连播/提示词/主体@/授权/服务守护） | in-progress | [plans/2026-11-18-分镜与主体资产链路修复.md](plans/2026-11-18-分镜与主体资产链路修复.md) |
 | C-08 | 本轮线上可用性批量（历史链路/顶栏按钮/插件版本提醒/引导双重兜底/备份） | in-progress | [plans/2026-11-20-历史链路与插件版本提醒.md](plans/2026-11-20-历史链路与插件版本提醒.md) |
+| C-09 | 导演台片段提交快照 / 片段切换条 / 提示词 diff | in-progress | [plans/2026-11-29-导演台片段版本与提交快照.md](plans/2026-11-29-导演台片段版本与提交快照.md) |
 
-状态：in-progress 5 / done 2 / 待拍板 0 / deprecated 0。
+状态：in-progress 6 / done 2 / 待拍板 0 / deprecated 0。
 
 ## 二、需求征集（32 条，全部 merged）
 

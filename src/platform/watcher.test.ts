@@ -15,8 +15,6 @@ vi.mock('./fs.js', () => ({
 import {
   PROJECTS_LIST_PATH,
   setWatchTarget,
-  shouldDeferExternalReload,
-  shouldForceReloadAfterSkips,
   startExternalWatcher,
   stopExternalWatcher,
 } from './watcher.js';
@@ -144,30 +142,5 @@ describe('watcher 外部变更监听', () => {
     await vi.advanceTimersByTimeAsync(2500);
     await vi.advanceTimersByTimeAsync(5000);
     expect(changes).toEqual([[otherScript]]);
-  });
-});
-
-describe('reload 守卫（外部变更整页刷新前的防丢输入决策）', () => {
-  it('输入中不刷新：焦点在输入框且 2s 内有按键 → 延后本轮', () => {
-    // 场景：用户正在导演台敲提示词，MCP 同时写 workbench.json → 本轮跳过，
-    // 等 watcher 下一轮 2.5s 轮询重试（不会静默丢失外部更新）
-    expect(shouldDeferExternalReload({ hasFocus: true, typingRecently: true })).toBe(true);
-  });
-
-  it('超 3 轮强制刷新：连续延后第 4 轮起 must reload（外部更新不能永远看不到）', () => {
-    // 轮询 2.5s×4 ≈ 10s：用户一直输入也要最终看到外部更新并给出提示
-    expect(shouldForceReloadAfterSkips(0)).toBe(false);
-    expect(shouldForceReloadAfterSkips(1)).toBe(false);
-    expect(shouldForceReloadAfterSkips(2)).toBe(false);
-    expect(shouldForceReloadAfterSkips(3)).toBe(false); // 第 3 轮仍延后
-    expect(shouldForceReloadAfterSkips(4)).toBe(true); // 第 4 轮强制刷新
-  });
-
-  it('静止浏览时照常刷新：窗口聚焦且无输入 → 不延后（保持秒级刷新）', () => {
-    expect(shouldDeferExternalReload({ hasFocus: true, typingRecently: false })).toBe(false);
-  });
-
-  it('窗口失焦 → 延后本轮（回来时 focus 事件立即对账再处理）', () => {
-    expect(shouldDeferExternalReload({ hasFocus: false, typingRecently: false })).toBe(true);
   });
 });

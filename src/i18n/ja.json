@@ -1244,6 +1244,15 @@
     "emptyAssetsHint": "上のボタンをクリックして最初のアセットを追加",
     "canvasAssetsGroup": "キャンバス素材",
     "storyboardAssetsGroup": "ストーリーボード素材",
+    "drawerNav": {
+      "subject": "主体",
+      "directorHistory": "絵コンテ",
+      "canvasHistory": "キャンバス",
+      "library": "素材",
+      "tasks": "タスク",
+      "canvasStructure": "レイヤー",
+      "scriptMeta": "情報"
+    },
     "canvasHistoryTitle": "キャンバス履歴",
     "directorHistoryTitle": "ストーリーボード履歴",
     "viewPrompt": "プロンプトを見る",

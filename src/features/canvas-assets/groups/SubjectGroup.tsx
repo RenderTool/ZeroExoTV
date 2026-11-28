@@ -54,7 +54,7 @@ export function SubjectGroup({ theme }: { theme: ThemeConfig }): React.ReactElem
       onUpdateItems={updateItems}
       onDeleteItem={deleteItem}
       onDeleteItems={deleteItems}
-      onAddSubject={() => addSubject('character')}
+      onAddSubject={(kind) => addSubject(kind ?? 'character')}
       onChangeTree={changeTree}
       embedded
     />,

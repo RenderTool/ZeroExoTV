@@ -335,7 +335,7 @@ export const StoryboardSubjectTab = memo(function StoryboardSubjectTab(props: St
       onDeleteItem: props.onDeleteItem,
       onUpdateItems: props.onUpdateItems,
       onDeleteItems: props.onDeleteItems,
-      onAddSubject: props.onAddItem ? () => props.onAddItem?.('character') : undefined,
+      onAddSubject: props.onAddItem ? (kind?: ProductionItemKind) => props.onAddItem?.(kind ?? 'character') : undefined,
       subjectTree: props.subjectTree,
       onChangeTree: props.onChangeTree,
     };

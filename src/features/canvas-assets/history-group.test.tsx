@@ -136,12 +136,13 @@ afterEach(() => {
 });
 
 describe('抽屉历史入口', () => {
-  it('画布历史/导演台历史已合并为单一 history 入口（2026-11-16），剧本页签也不存在', () => {
+  it('画布历史/分镜历史各自是一级按钮（2026-11-28 用户口径），剧本入口仍不存在', () => {
     const keys = DRAWER_TAB_DEFS.map((d) => d.key);
-    expect(keys).toContain('history');
-    expect(keys).not.toContain('canvasHistory');
-    expect(keys).not.toContain('directorHistory');
-    // 2026-11-16 挂载顺序重排：模块独有页签（canvasStructure/scriptMeta）垫底
+    expect(keys).toContain('canvasHistory');
+    expect(keys).toContain('directorHistory');
+    expect(keys).not.toContain('history');
+    expect(keys).not.toContain('assets');
+    // 模块独有页签（canvasStructure/scriptMeta）仍垫底
     expect(keys[keys.length - 2]).toBe('canvasStructure');
     expect(keys[keys.length - 1]).toBe('scriptMeta');
     // 2026-11-05 用户指令（征集 #174）：抽屉不再重复「剧本」入口，
@@ -157,13 +158,15 @@ describe('抽屉历史入口', () => {
 });
 
 describe('真实抽屉渲染链结构断言（无浏览器）', () => {
-  it('CanvasAssetsPanel 直挂合并后的 HistoryGroup（组内 Tab 切画布/分镜来源）；导演台类目由 MaterialGroup 锁来源渲染', () => {
+  it('CanvasAssetsPanel 直挂锁来源的两个 HistoryGroup（画布历史 / 分镜历史各自独立入口）', () => {
     const src = readSrc('src/features/canvas-assets/CanvasAssetsPanel.tsx');
     expect(src).toContain('DRAWER_TAB_DEFS.map');
-    // 2026-11-16：合并入口不锁来源（组内 Tab 切换），不再有 forcedSource 双分支
-    expect(src).toContain("activeGroup === 'history'");
-    expect(src).not.toContain('forcedSource="canvas"');
-    expect(src).not.toContain('forcedSource="director"');
+    expect(src).toContain("activeGroup === 'directorHistory'");
+    expect(src).toContain("activeGroup === 'canvasHistory'");
+    expect(src).toContain('forcedSource="director"');
+    expect(src).toContain('forcedSource="canvas"');
+    // 合并容器下线
+    expect(src).not.toContain('MergedAssetsGroup');
     const material = readSrc('src/features/canvas-assets/groups/MaterialGroup.tsx');
     expect(material).toContain('forcedSource="director"');
     expect(material).toContain('<HistoryGroup');
@@ -460,11 +463,13 @@ describe('历史卡片按钮按来源 / 引导可用性分派（2026-11-09）', 
     expect(src).not.toContain('data-guide-download');
   });
 
-  it('历史卡片按真实宽高比铺（瀑布流），图片 contain 不裁切（2026-11-11 反馈）', () => {
+  it('历史卡片按真实宽高比铺（瀑布流），封面按真实比例撑开（2026-11-28 口径）', () => {
     const src = readSrc('src/features/canvas-assets/groups/HistoryGroup.tsx');
     expect(src).toContain('aspectRatio: coverRatio');
     expect(src).not.toContain("aspectRatio: '239.2 / 135.4'");
-    expect(src).toContain("objectFit: 'contain'");
+    // 真实比例外壳 + cover：不出现 16:9 黑边（旧 contain 会把竖屏视频缩成中间一条）
+    expect(src).toContain("objectFit: 'cover'");
+    expect(src).toContain('rememberRatio');
   });
 
   it('同一产物重复落库 → 列表与计数都只算一条（2026-11-11 反馈）', () => {

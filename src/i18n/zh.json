@@ -1286,6 +1286,15 @@
     "emptyAssetsHint": "点击上方按钮添加你的第一个资产",
     "canvasAssetsGroup": "画布资产",
     "storyboardAssetsGroup": "分镜资产",
+    "drawerNav": {
+      "subject": "主体",
+      "directorHistory": "分镜",
+      "canvasHistory": "画布",
+      "library": "资产",
+      "tasks": "任务",
+      "canvasStructure": "结构",
+      "scriptMeta": "信息"
+    },
     "canvasHistoryTitle": "画布历史",
     "directorHistoryTitle": "分镜历史",
     "setSegmentCover": "设为片段封面",

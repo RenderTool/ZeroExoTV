@@ -1,32 +1,27 @@
 /**
- * canvas-assets/tab-defs - 抽屉分组页签定义 + 模块挂载规则（纯数据，无组件依赖，导出供结构断言/单测）
+ * canvas-assets/tab-defs - 抽屉分组按钮定义 + 模块挂载规则（纯数据，无组件依赖，导出供结构断言/单测）
  *
- * 2026-11-13 用户指令（资产路径简化）：删除独立「历史」分组——
- * 画布生成产物直接进素材「画布」，导演台生成产物直接进「导演台」；
- * 不再保留第三套历史入口，也不在导演台类目下再分「从画布生成 / 从导演台」。
+ * 2026-11-28 用户口径（高频操作前置，一级按钮，禁止组内胶囊）：
+ *   主体 / 分镜历史 / 画布历史 / 公共资产 全部是左侧**独立按钮**，一次点到；
+ *   不再有「分镜资产 = 主体 + 分镜历史」「画布资产 = 画布历史 + 公共资产」这层组内 Tab。
+ * 顺序固定：主体 → 分镜历史 → 画布历史 → 公共资产 → 任务队列 → 模块独有（画布结构 / 本剧信息）。
  *
  * 2026-11-06 用户指令（本条仍有效）：
- * 1. **按钮顺序**：资产 → 层级 → 画布（资产置顶、画布专属分组垫底）；
- * 2. **加载时机**：层级与画布是**画布模块专属**——顶部页签不在画布（剧本/主体库/导演台）时，
- *    这两个按钮与内容都不挂载到抽屉 sidebar，避免用户在这些模块里误选画布层级与子画布；
- *    每个模块按自己的激活状态独立挂载。
+ * 1. **加载时机**：画布结构 / 本剧信息是模块专属——不在对应模块时按钮与内容都不挂载；
+ * 2. 模块独有分组垫底，面板在首个独有分组上方画分割线。
  */
 
-/** 抽屉分组页签定义（数组顺序 = sidebar 按钮顺序） */
+/** 抽屉分组按钮定义（数组顺序 = sidebar 按钮顺序） */
 export const DRAWER_TAB_DEFS = [
-  // 全局分组（所有模块共用）置顶。
-  // 2026-11-28 用户口径：实际项目高频使用「主体 / 分镜历史」，分镜资产分组置顶；
-  //   分镜资产 = 分镜自己产出（组内 主体 → 分镜历史）
-  //   画布资产 = 画布自己产出（组内 画布历史 → 公共资产）
-  { key: 'history', labelKey: 'assetLibrary.storyboardAssetsGroup', defaultLabel: '分镜资产', moduleOnly: false },
-  { key: 'assets', labelKey: 'assetLibrary.canvasAssetsGroup', defaultLabel: '画布资产', moduleOnly: false },
+  { key: 'subject', labelKey: 'assetLibrary.drawerNav.subject', defaultLabel: '主体', moduleOnly: false },
+  { key: 'directorHistory', labelKey: 'assetLibrary.drawerNav.directorHistory', defaultLabel: '分镜', moduleOnly: false },
+  { key: 'canvasHistory', labelKey: 'assetLibrary.drawerNav.canvasHistory', defaultLabel: '画布', moduleOnly: false },
+  { key: 'library', labelKey: 'assetLibrary.drawerNav.library', defaultLabel: '资产', moduleOnly: false },
   // 任务队列：全局分组（MCP 任务 / 取消运行中或排队中任务）
-  { key: 'tasks', labelKey: 'taskQueue.title', moduleOnly: false },
-  // 2026-11-16 用户指令：模块独有分组（画布结构 / 本剧信息）垫底；按钮之间不加分割线
-  // 画布相关合并为一个入口：层级 / 子画布在组内用 Tab 切换
-  { key: 'canvasStructure', labelKey: 'canvasCopy.drawerTab', moduleOnly: true },
-  // 2026-11-07 用户指令：剧本页的「本剧信息」放进资产抽屉，作为独立分组（整部剧一句话概述 + 标签）
-  { key: 'scriptMeta', labelKey: 'assetLibrary.filterScriptMeta', moduleOnly: true },
+  { key: 'tasks', labelKey: 'assetLibrary.drawerNav.tasks', defaultLabel: '任务', moduleOnly: false },
+  // 模块独有分组垫底：画布结构（层级 / 子画布）、本剧信息（一句话概述 + 标签）
+  { key: 'canvasStructure', labelKey: 'assetLibrary.drawerNav.canvasStructure', defaultLabel: '结构', moduleOnly: true },
+  { key: 'scriptMeta', labelKey: 'assetLibrary.drawerNav.scriptMeta', defaultLabel: '信息', moduleOnly: true },
 ] as const;
 
 /** 抽屉分组键（由页签定义直接推导，避免第二份拷贝） */
@@ -35,13 +30,12 @@ export type DrawerGroup = (typeof DRAWER_TAB_DEFS)[number]['key'];
 /** 抽屉所属模块（= 顶部固定槽位页签；画布副本页签归画布模块） */
 export type DrawerModule = 'canvas' | 'script' | 'storyboard' | 'workbench';
 
-/** 每个模块独立挂载自己的分组：层级 / 画布只在画布模块存在（顺序与 DRAWER_TAB_DEFS 一致） */
+/** 每个模块独立挂载自己的分组：画布结构只在画布模块、本剧信息只在剧本/导演台模块（顺序与 DRAWER_TAB_DEFS 一致） */
 export const DRAWER_MODULE_GROUPS: Record<DrawerModule, readonly DrawerGroup[]> = {
-  canvas: ['history', 'assets', 'tasks', 'canvasStructure'],
-  // 剧本 / 导演台：本剧信息是这两个阶段共用的项目级信息，只在这两个模块挂载
-  script: ['history', 'assets', 'tasks', 'scriptMeta'],
-  storyboard: ['history', 'assets', 'tasks'],
-  workbench: ['history', 'assets', 'tasks', 'scriptMeta'],
+  canvas: ['subject', 'directorHistory', 'canvasHistory', 'library', 'tasks', 'canvasStructure'],
+  script: ['subject', 'directorHistory', 'canvasHistory', 'library', 'tasks', 'scriptMeta'],
+  storyboard: ['subject', 'directorHistory', 'canvasHistory', 'library', 'tasks'],
+  workbench: ['subject', 'directorHistory', 'canvasHistory', 'library', 'tasks', 'scriptMeta'],
 };
 
 /**

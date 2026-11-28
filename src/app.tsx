@@ -42,11 +42,13 @@ import { dataRootState } from '@/platform/fs.js';
 import {
   PROJECTS_LIST_PATH,
   setWatchTarget,
-  shouldDeferExternalReload,
-  shouldForceReloadAfterSkips,
   startExternalWatcher,
   stopExternalWatcher,
 } from '@/platform/watcher.js';
+import {
+  groupContainerChanges,
+  publishContainerExternalChange,
+} from '@/platform/container-change-bus.js';
 import { OPEN_SERVICE_CENTER_EVENT } from '@/features/service-center/service-center-events.js';
 import { publishCurrentProject } from '@/platform/current-project.js';
 import { publishMcpRequiredManifest } from '@/platform/mcp-manifest.js';
@@ -247,21 +249,6 @@ export function App(): React.ReactElement {
   // projects.json 外部变化时递增 → CanvasPage remount → useProjects().refresh() 重载项目列表
   const [listEpoch, setListEpoch] = useState(0);
 
-  // ===== reload 守卫（防丢输入）：外部变更整页刷新前，输入中/失焦先延后 =====
-  // 输入探针：焦点在 textarea/input/contentEditable 且敲了可见字符 → 记时间戳
-  const lastTypingAtRef = useRef(0);
-  useEffect(() => {
-    const onKeydown = (e: KeyboardEvent): void => {
-      const el = document.activeElement as HTMLElement | null;
-      if (!el) return;
-      const editable = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable;
-      if (editable && e.key.length === 1) lastTypingAtRef.current = Date.now();
-    };
-    window.addEventListener('keydown', onKeydown, true);
-    return () => window.removeEventListener('keydown', onKeydown, true);
-  }, []);
-  const deferredReloadsRef = useRef(0);
-
   useEffect(() => {
     if (!rootReady) return;
     startExternalWatcher({
@@ -273,24 +260,13 @@ export function App(): React.ReactElement {
           setListEpoch((e) => e + 1);
         }
         if (paths.some((p) => p.endsWith('/storyboard.json') || p.endsWith('/workbench.json'))) {
-          // 主体库/导演台容器没有现成的外部变更重读入口 → 整页刷新兜底；
-          // script.json 不在此列：script-store 的 watchScript（2s 轮询）已把变更推给订阅组件
-          const typingRecently = Date.now() - lastTypingAtRef.current < 2000;
-          if (shouldDeferExternalReload({ hasFocus: document.hasFocus(), typingRecently })) {
-            // 输入中/失焦：跳过本轮，等 watcher 下一轮 2.5s 对账自然重试；
-            // 连续跳过超过 3 轮（约 10s）→ 强制刷新，外部更新不能永远看不到
-            deferredReloadsRef.current += 1;
-            if (shouldForceReloadAfterSkips(deferredReloadsRef.current)) {
-              message.info('导演台有外部更新，已刷新');
-              window.location.reload();
-            } else {
-              console.info('[watcher] 输入中/失焦，延后本轮外部变更刷新');
-            }
-            return;
-          }
-          deferredReloadsRef.current = 0;
-          console.info('[watcher] storyboard/workbench 外部变更，无既有重读入口，整页刷新兜底');
-          window.location.reload();
+          // 2026-11-28 用户拍板：实体变更一律细粒度重读，禁止整页刷新。
+          // 整页刷新会清空导演台运行态与预览（长批次跑一半被刷、看起来像「进度丢了」）。
+          // watcher 只广播「哪个项目哪个容器变了」，容器宿主自己决定怎么合并。
+          // script.json 不在此列：script-store 的 watchScript（2s 轮询）已把变更推给订阅组件。
+          const groups = groupContainerChanges(paths);
+          for (const group of groups) publishContainerExternalChange(group);
+          if (groups.length > 0) console.info('[watcher] 实体容器外部变更已广播，就地重读:', groups);
         }
       },
     });

@@ -15,6 +15,9 @@
  * - window focus / visibilitychange 恢复可见 → 立即对账一次（不等下一轮）；
  * - stopExternalWatcher 幂等；重复 start 先停旧实例；
  * - 仅在 isAuthorized() 为 true 时启动（目录授权是轮询的前提）。
+ *
+ * 2026-11-28：watcher 只负责「发现变更并广播」，不再驱动整页刷新——
+ * 实体容器的重读由订阅方（container-change-bus）自行做，运行中的生成不被刷新打断。
  */
 
 import { fingerprint, isAuthorized } from './fs.js';
@@ -24,28 +27,6 @@ export const PROJECTS_LIST_PATH = '.lf/zeroexo/app_meta/projects.json';
 
 /** 当前项目实体三件套（与 entities/script-store、slot-containers 拼的路径一致） */
 const ENTITY_FILES = ['script.json', 'storyboard.json', 'workbench.json'] as const;
-
-/** reload 守卫：连续跳过超过 3 轮（2.5s×4 ≈ 10s）后强制刷新 */
-const RELOAD_GUARD_MAX_SKIPS = 3;
-
-/**
- * reload 守卫纯决策：外部变更触发整页刷新前，判断是否延后本轮。
- * - 窗口失焦 → 延后（回来时 focus 事件会立即对账再触发）；
- * - 焦点在输入框且 2s 内有按键（正在输入）→ 延后（防止丢最后 600ms 未落盘输入）；
- * - 其余（静止浏览）→ 不延后，保持秒级刷新。
- */
-export interface ReloadGuardInput {
-  hasFocus: boolean;
-  typingRecently: boolean;
-}
-export function shouldDeferExternalReload(input: ReloadGuardInput): boolean {
-  return !input.hasFocus || input.typingRecently;
-}
-
-/** 连续跳过超过 MAX_SKIPS 轮 → 强制刷新（兜底：用户一直输入也要最终看到外部更新） */
-export function shouldForceReloadAfterSkips(skipCount: number): boolean {
-  return skipCount > RELOAD_GUARD_MAX_SKIPS;
-}
 
 function entityPaths(projectId: string): string[] {
   return ENTITY_FILES.map((f) => `projects/${projectId}/entities/${f}`);

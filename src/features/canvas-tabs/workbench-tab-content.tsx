@@ -39,6 +39,8 @@ import { StyleGalleryDialog } from '@/features/canvas-nodes/storyboard/style-gal
 import { stylePresetPrompt, type StylePreset } from '@/shared/style-presets.js';
 import { styleShotGuide } from '@/shared/style-shot-guides.js';
 import { CanvasTabContentBoundary } from './CanvasTabContentBoundary.js';
+import { onContainerExternalChange } from '@/platform/container-change-bus.js';
+import { mergeExternalShots, mergeExternalValue } from './merge-external-container.js';
 import {
   ensureWorkbenchContainer,
   readStoryboardContainer,
@@ -153,8 +155,28 @@ function createSegment(number: number, episodeId?: string): WorkbenchShot {
   };
 }
 
-/** 单轨镜像（渲染与落盘共用同一份映射，避免两套时间轴） */
-function buildMainTrack(shots: WorkbenchShot[]): WorkbenchTrack {
+/**
+ * 容器 → 内存片段（首次载入与外部变更就地重读共用同一口径，避免两条路径分叉）
+ *
+ * 自愈：早期「空集自动挂段」与「初始段归集」抢跑过的项目，同一集里会留下两个
+ * 完全一样的空占位段（同集同号、无提示词、无产物）。只折叠这种纯空重复，别的一律不动。
+ */
+function normalizeContainerShots(c: { shots?: unknown[] }): WorkbenchShot[] {
+  const loaded = ((c.shots ?? []) as WorkbenchShot[]).filter((s) => s && typeof s === 'object');
+  const seenPlaceholder = new Set<string>();
+  const deduped = loaded.filter((s) => {
+    const isEmpty = !s.imagePrompt && !s.videoPrompt && !s.media && !s.description && s.status === 'pending';
+    if (!isEmpty) return true;
+    const key = `${s.episodeId ?? ''}|${s.number}`;
+    if (seenPlaceholder.has(key)) return false;
+    seenPlaceholder.add(key);
+    return true;
+  });
+  // 一段 = 一个片段：零片段时默认一个空片段（可用结构，不是状态文案）
+  return deduped.length > 0 ? deduped : [createSegment(1)];
+}
+
+/** 单轨镜像（渲染与落盘共用同一份映射，避免两套时间轴） */function buildMainTrack(shots: WorkbenchShot[]): WorkbenchTrack {
   let start = 0;
   return {
     id: 'track-main',
@@ -362,6 +384,14 @@ export function WorkbenchTabContent(): React.ReactElement | null {
   const shotsRef = useRef<WorkbenchShot[]>([]);
   /** 载入/上次写回时的容器版本：写回前校验，防止旧内存覆盖 MCP 的外部修改 */
   const containerVersionRef = useRef(0);
+  /** 与磁盘一致的内容基线（外部变更三方合并用；随载入/写盘成功/重读更新） */
+  const baseShotsRef = useRef<WorkbenchShot[]>([]);
+  const baseSharedParamsRef = useRef<WorkbenchSharedParams>(createDefaultSharedParams());
+  /** 外部重读：正在读盘时到达的新变更排队，读完再来一轮（保证不丢最后一次） */
+  const adoptingRef = useRef(false);
+  const adoptPendingRef = useRef(false);
+  /** 外部重读入口（写盘冲突与外部变更广播都走它；用 ref 规避回调顺序依赖） */
+  const adoptExternalRef = useRef<(() => void) | null>(null);
   shotsRef.current = shots;
   const sharedParamsRef = useRef<WorkbenchSharedParams>(sharedParams);
   sharedParamsRef.current = sharedParams;
@@ -396,23 +426,14 @@ export function WorkbenchTabContent(): React.ReactElement | null {
       .then((ensured) => (cancelled ? null : ensured.container))
       .then((c) => {
         if (cancelled || !c) return;
-        const loaded = ((c.shots ?? []) as WorkbenchShot[]).filter((s) => s && typeof s === 'object');
-        // 自愈：早期「空集自动挂段」与「初始段归集」抢跑过的项目，同一集里会留下两个
-        // 完全一样的空占位段（同集同号、无提示词、无产物）。只折叠这种纯空重复，别的一律不动。
-        const seenPlaceholder = new Set<string>();
-        const deduped = loaded.filter((s) => {
-          const isEmpty = !s.imagePrompt && !s.videoPrompt && !s.media && !s.description && s.status === 'pending';
-          if (!isEmpty) return true;
-          const key = `${s.episodeId ?? ''}|${s.number}`;
-          if (seenPlaceholder.has(key)) return false;
-          seenPlaceholder.add(key);
-          return true;
-        });
-        // 一段 = 一个片段：零片段时默认一个空片段（可用结构，不是状态文案）
-        const next = deduped.length > 0 ? deduped : [createSegment(1)];
+        const next = normalizeContainerShots(c);
+        const nextShared = c.sharedParams ?? createDefaultSharedParams();
         containerVersionRef.current = c.version;
+        // 外部变更三方合并的 baseline：与磁盘一致的那份内容（不是内存）
+        baseShotsRef.current = ((c.shots ?? []) as WorkbenchShot[]).filter((s) => s && typeof s === 'object');
+        baseSharedParamsRef.current = nextShared;
         setShots(next);
-        setSharedParams(c.sharedParams ?? createDefaultSharedParams());
+        setSharedParams(nextShared);
         setActiveShotId((cur) => (cur && next.some((s) => s.id === cur) ? cur : next[0]?.id ?? null));
         setLoadState('ready');
       })
@@ -738,14 +759,20 @@ export function WorkbenchTabContent(): React.ReactElement | null {
         sharedParams: sharedParamsRef.current,
       }, undefined, { expectedVersion: containerVersionRef.current });
       containerVersionRef.current = next.version;
+      // 落盘成功 → 磁盘内容就是我们写的内容，基线同步过去（之后的 diff 只看真正的新编辑）
+      baseShotsRef.current = s;
+      baseSharedParamsRef.current = sharedParamsRef.current;
     });
     writeChainRef.current = task.catch(() => undefined);
     void task
       .catch((err: unknown) => {
         console.error('[WorkbenchTabContent] write container failed:', err);
         if (err instanceof Error && err.message.includes('VERSION_CONFLICT')) {
-          message.warning('导演台已被外部修改，正在重新载入最新版本');
-          setReloadToken((v) => v + 1);
+          // 2026-11-28：版本冲突不再整页刷新（会清掉运行态与预览），
+          // 改为就地重读磁盘 + 三方合并，本地未落盘改动继续保留并重试落盘。
+          dirtyRef.current = true;
+          message.info('导演台已被外部更新，已就地合并');
+          void adoptExternalRef.current?.();
         }
       })
       .finally(() => {
@@ -754,6 +781,87 @@ export function WorkbenchTabContent(): React.ReactElement | null {
       });
   }, [projectId, isActive, loadState, schedulePersist]);
   persistRef.current = persist;
+
+  /**
+   * 外部变更就地重读（2026-11-28，替代整页刷新）
+   *
+   * 流程：本地有未落盘编辑 → 先让它落盘（写盘冲突会回到这里重试）；
+   * 否则读盘 → 版本不比内存新就忽略（自己写的回声）→ 按 id 三方合并 →
+   * 外部内容优先、本地改过的片段保留 → 若保留了本地改动再落盘一次。
+   *
+   * 关键：全程只动 shots/sharedParams，不重置 loadState、不碰任务接管态与预览连接——
+   * 运行中的批次不会因为 MCP 写盘而「看起来中断」。
+   */
+  const adoptExternal = useCallback((): void => {
+    const pid = projectId;
+    if (!pid || !isActive || loadState !== 'ready') return;
+    if (dirtyRef.current) {
+      // 本地还没落盘：先写，写完的基线更新后再合并（避免拿半截内存去覆盖磁盘）
+      adoptPendingRef.current = true;
+      schedulePersist();
+      return;
+    }
+    if (adoptingRef.current) {
+      adoptPendingRef.current = true;
+      return;
+    }
+    adoptingRef.current = true;
+    void readWorkbenchContainer(pid)
+      .then((disk) => {
+        if (!disk) return;
+        if (disk.version <= containerVersionRef.current) return; // 旧版本 / 自己写盘的回声
+        const externalShots = ((disk.shots ?? []) as WorkbenchShot[]).filter((s) => s && typeof s === 'object');
+        const merged = mergeExternalShots({
+          base: baseShotsRef.current,
+          local: shotsRef.current,
+          external: externalShots,
+        });
+        const externalShared = disk.sharedParams ?? createDefaultSharedParams();
+        const mergedShared = mergeExternalValue({
+          base: baseSharedParamsRef.current,
+          local: sharedParamsRef.current,
+          external: externalShared,
+        });
+        containerVersionRef.current = disk.version;
+        baseShotsRef.current = externalShots;
+        baseSharedParamsRef.current = externalShared;
+
+        if (merged.changed) {
+          const next = merged.shots.length > 0 ? merged.shots : normalizeContainerShots(disk);
+          setShots(next);
+          setActiveShotId((cur) => (cur && next.some((s) => s.id === cur) ? cur : next[0]?.id ?? null));
+        }
+        if (mergedShared.localKept && mergedShared.value) setSharedParams(mergedShared.value);
+
+        // 合并结果里还带着本地改动 → 落到磁盘（版本号已跟上磁盘，不会再冲突）
+        if (merged.localKept || mergedShared.localKept) {
+          dirtyRef.current = true;
+          schedulePersist();
+        }
+      })
+      .catch((err: unknown) => {
+        console.error('[WorkbenchTabContent] adopt external workbench failed:', err);
+      })
+      .finally(() => {
+        adoptingRef.current = false;
+        if (adoptPendingRef.current) {
+          adoptPendingRef.current = false;
+          // 读盘期间又来了变更：下一拍再合并一轮（本地已落盘时才会真正读盘）
+          window.setTimeout(() => adoptExternalRef.current?.(), 0);
+        }
+      });
+  }, [projectId, isActive, loadState, schedulePersist]);
+  adoptExternalRef.current = adoptExternal;
+
+  // 外部变更订阅：MCP / 插件写 workbench.json → 就地合并，绝不整页刷新
+  useEffect(() => {
+    const pid = projectId;
+    if (!pid || !isActive) return;
+    return onContainerExternalChange((detail) => {
+      if (detail.projectId !== pid || !detail.kinds.includes('workbench')) return;
+      adoptExternalRef.current?.();
+    });
+  }, [projectId, isActive]);
 
   /** 提交生成任务前立即落盘：MCP 执行时读容器文件，不读网页内存 */
   const persistNow = useCallback(async (): Promise<void> => {
@@ -772,13 +880,16 @@ export function WorkbenchTabContent(): React.ReactElement | null {
         sharedParams: sharedParamsRef.current,
       }, undefined, { expectedVersion: containerVersionRef.current });
       containerVersionRef.current = next.version;
+      baseShotsRef.current = s;
+      baseSharedParamsRef.current = sharedParamsRef.current;
     });
     writeChainRef.current = task.catch(() => undefined);
     await task.catch((err: unknown) => {
       console.error('[WorkbenchTabContent] persistNow failed:', err);
       if (err instanceof Error && err.message.includes('VERSION_CONFLICT')) {
-        message.warning('导演台已被外部修改，正在重新载入最新版本');
-        setReloadToken((v) => v + 1);
+        dirtyRef.current = true;
+        message.info('导演台已被外部更新，已就地合并');
+        void adoptExternalRef.current?.();
       }
     });
   }, [projectId, isActive, loadState]);

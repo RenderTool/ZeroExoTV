@@ -13,7 +13,7 @@
 
 import { useTranslation } from 'react-i18next';
 import { Input, Modal } from 'antd';
-import { Layers, FileText, ListChecks, Clapperboard, Images } from 'lucide-react';
+import { Layers, FileText, ListChecks, Clapperboard, Images, LibraryBig, UserRound } from 'lucide-react';
 import type { ThemeConfig } from '@zeroexo/shared';
 import type { ReactGraphStore } from '@zeroexo/plugin-render-react';
 import type { GroupPlugin } from '@zeroexo/plugin-group';
@@ -21,9 +21,11 @@ import { useCanvasTabStore } from '@/features/canvas-tabs/canvas-tab-store.js';
 import { useCanvasAssetsPanel } from './store.js';
 import type { DrawerGroup } from './tab-defs.js';
 import { SidebarNav, type GroupTabItem } from './components/common.js';
-import { MergedAssetsGroup } from './groups/MergedAssetsGroup.js';
 import { CanvasStructureGroup } from './groups/CanvasStructureGroup.js';
 import { ScriptMetaGroup } from './groups/ScriptMetaGroup.js';
+import { SubjectGroup } from './groups/SubjectGroup.js';
+import { HistoryGroup } from './groups/HistoryGroup.js';
+import { MaterialGroup } from './groups/MaterialGroup.js';
 import { TaskQueuePanel } from '@/features/task-center/task-queue-panel.js';
 import type { SendToCanvasItem } from './store.js';
 
@@ -45,10 +47,11 @@ export { DRAWER_TAB_DEFS } from './tab-defs.js';
 import { DRAWER_TAB_DEFS, resolveDrawerModule } from './tab-defs.js';
 
 const TAB_ICONS: Record<(typeof DRAWER_TAB_DEFS)[number]['key'], { icon: React.ReactNode; activeIcon?: React.ReactNode }> = {
-  // 2026-11-18 用户口径：两个大分组按产出方命名并换图标——画布资产 = 画面/图像（Images），分镜资产 = 镜头板（Clapperboard）
-  assets: { icon: <Images size={18} /> },
-  // 2026-11-16 用户指令：画布历史 + 分镜历史合并为一个「历史记录」入口（组内 Tab 切来源）
-  history: { icon: <Clapperboard size={18} /> },
+  // 2026-11-28 用户口径：四个高频入口全部一级按钮（主体 / 分镜历史 / 画布历史 / 公共资产）
+  subject: { icon: <UserRound size={18} /> },
+  directorHistory: { icon: <Clapperboard size={18} /> },
+  canvasHistory: { icon: <Images size={18} /> },
+  library: { icon: <LibraryBig size={18} /> },
   // 画布相关合并入口：层级 / 子画布在组内 Tab 切换
   canvasStructure: { icon: <Layers size={18} /> },
   // 本剧信息（2026-11-07）：整部剧的一句话概述 + 标签，仅剧本/导演台模块挂载
@@ -70,7 +73,7 @@ export function CanvasAssetsPanel({ theme, hierarchy, onSendToCanvas }: CanvasAs
   // 首个独有分组上方画分割线，与全局分组（公共资产/主体/历史记录/任务队列）隔开
   const visibleItems = DRAWER_TAB_DEFS.map((d) => ({
     key: d.key,
-    label: t(d.labelKey, { defaultValue: 'defaultLabel' in d ? d.defaultLabel : d.labelKey }),
+    label: t(d.labelKey, { defaultValue: d.defaultLabel }),
     ...TAB_ICONS[d.key],
   })).filter((item) => store.visibleGroups.includes(item.key as DrawerGroup));
   // 2026-11-16 用户指令：模块独有分组（画布结构 / 本剧信息）统一垫底，并在首个独有分组上方画分割线，
@@ -89,12 +92,18 @@ export function CanvasAssetsPanel({ theme, hierarchy, onSendToCanvas }: CanvasAs
       <SidebarNav items={tabItems} active={store.activeGroup} onChange={(k) => store.changeGroup(k as DrawerGroup)} theme={theme} />
 
       <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 }}>
-        {store.activeGroup === 'assets' ? (
-          // 画布资产 = 画布自己产出：组内两段「画布历史 → 公共资产」
-          <MergedAssetsGroup store={store} theme={theme} variant="canvasAssets" />
-        ) : store.activeGroup === 'history' ? (
-          // 分镜资产 = 分镜自己产出：组内两段「主体 → 分镜历史」（看主体不用回左侧切大分组）
-          <MergedAssetsGroup store={store} theme={theme} variant="storyboardAssets" />
+        {store.activeGroup === 'subject' ? (
+          // 主体库：独立一级入口（2026-11-28 用户口径，不再藏在「分镜资产」组内 Tab 里）
+          <SubjectGroup theme={theme} />
+        ) : store.activeGroup === 'directorHistory' ? (
+          // 分镜历史：锁导演台来源；自带工具栏（搜索 / 多选 / 集数 / 片段），不再有组内 Tab
+          <HistoryGroup store={store} theme={theme} forcedSource="director" hideHeader />
+        ) : store.activeGroup === 'canvasHistory' ? (
+          // 画布历史：锁画布来源，与分镜历史并列的独立入口
+          <HistoryGroup store={store} theme={theme} forcedSource="canvas" hideHeader />
+        ) : store.activeGroup === 'library' ? (
+          // 公共资产：只列 scope=library，关掉 MaterialGroup 自带的来源胶囊
+          <MaterialGroup store={store} theme={theme} lockedScope="library" hideCapsules />
         ) : store.activeGroup === 'canvasStructure' ? (
           // 层级 / 子画布合并为一个「画布」入口，组内 Tab 切换
           <CanvasStructureGroup store={store} theme={theme} hierarchy={hierarchy} />

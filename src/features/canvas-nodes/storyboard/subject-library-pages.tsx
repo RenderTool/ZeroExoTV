@@ -170,8 +170,11 @@ export interface SubjectLibraryPagesProps {
    */
   onUpdateItems?: (itemIds: readonly string[], patch: Partial<ProductionItem>) => void;
   onDeleteItems?: (itemIds: readonly string[]) => void;
-  /** 列表页主操作「添加主体」（由外层页签接线；零主体空态由外层页头承担） */
-  onAddSubject?: () => void;
+  /** 列表页主操作「添加主体」（由外层页签接线；零主体空态由外层页头承担）。
+   *  2026-11-29 用户报障：在某个分类（场景/道具/备选）下点「添加主体」，
+   *  新建的一律是角色，当前分类里看不到 → 以为没建成功，连点多次全堆到「全部」。
+   *  所以带上当前分类，页面自己决定新建主体的 kind。 */
+  onAddSubject?: (kind?: ProductionItemKind) => void;
   subjectTree?: SubjectTree[];
   onChangeTree?: (trees: SubjectTree[]) => void;
   /** 抽屉内嵌模式：层级只在内存，不写 history / 不读项目记忆 / 不处理 popstate */
@@ -1963,6 +1966,11 @@ export const SubjectLibraryPages = memo(function SubjectLibraryPages({
   const setSubjectActiveKind = useViewPrefsStore((s) => s.setSubjectActiveKind);
   const activeKind = (storedKind === 'character' || storedKind === 'scene' || storedKind === 'prop' || storedKind === 'candidate'
     ? storedKind : 'all') as 'all' | ProductionItemKind;
+  /** 「添加主体」跟随当前分类：选着场景就建场景，选着道具就建道具；
+   *  「全部」下保持旧行为（建角色），避免新主体无处归类。 */
+  const handleAddSubject = useCallback((): void => {
+    onAddSubject?.(activeKind === 'all' ? 'character' : activeKind);
+  }, [onAddSubject, activeKind]);
 
   // 按项目记忆的集筛选（复用 view-prefs.subjectLibrary 切片，不新增存储键）
   const storedEpisode = useViewPrefsStore(
@@ -2616,7 +2624,7 @@ export const SubjectLibraryPages = memo(function SubjectLibraryPages({
             pad={pagePad}
             count={episodeCards.length}
             actions={onAddSubject && (
-              <Button type="primary" size="small" data-subject-add icon={<Plus size={14} />} onClick={onAddSubject}>
+              <Button type="primary" size="small" data-subject-add icon={<Plus size={14} />} onClick={handleAddSubject}>
                 {t('storyboard.addSubject', '添加主体')}
               </Button>
             )}
@@ -2661,7 +2669,7 @@ export const SubjectLibraryPages = memo(function SubjectLibraryPages({
                 <AddTile
                   label={t('storyboard.addSubject', '添加主体')}
                   icon={<Plus size={16} />}
-                  onClick={onAddSubject}
+                  onClick={handleAddSubject}
                   theme={theme}
                   dataAttr={{ 'data-subject-add': '' }}
                 />
@@ -2785,7 +2793,7 @@ export const SubjectLibraryPages = memo(function SubjectLibraryPages({
                     : t('subject.libraryEmptyHint', '可以让 Agent 从剧本里提取主体，也可以手动添加第一个主体')}
                 </div>
                 {!embedded && !search.trim() && onAddSubject && (
-                  <Button type="primary" size="small" icon={<Plus size={14} />} onClick={onAddSubject}>
+                  <Button type="primary" size="small" icon={<Plus size={14} />} onClick={handleAddSubject}>
                     {t('storyboard.addSubject', '添加主体')}
                   </Button>
                 )}

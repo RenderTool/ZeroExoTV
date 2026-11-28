@@ -8,7 +8,7 @@
  * 容器缺失时自愈挂载（ensure 幂等，只写实体 JSON，不读 graph）。
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { useTranslation } from 'react-i18next';
 import {
@@ -26,6 +26,7 @@ import {
   type ProductionItemKind,
 } from '@/features/canvas-nodes/production-manager/production-manager-types.js';
 import { migrateSubjectTrees, type SubjectTree } from '@/features/canvas-nodes/storyboard/subject-tree-types.js';
+import { onContainerExternalChange } from '@/platform/container-change-bus.js';
 
 export type StoryboardSubjectLoadState = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -51,11 +52,23 @@ export function useStoryboardSubjectData(
   const { t } = useTranslation();
   const [container, setContainer] = useState<StoryboardContainer | null>(null);
   const [loadState, setLoadState] = useState<StoryboardSubjectLoadState>('idle');
+  /** 内存里这份容器的版本号：外部重读时比它新才采用（幂等，重复广播无副作用） */
+  const containerRef = useRef<StoryboardContainer | null>(null);
+  const applyingRef = useRef(0);
+  const refreshingRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
+  const refreshRef = useRef<(() => void) | null>(null);
+
+  /** 采纳一份容器（内存 + ref 同步，外部重读与写回共用） */
+  const adopt = useCallback((next: StoryboardContainer | null) => {
+    containerRef.current = next;
+    setContainer(next);
+  }, []);
 
   useEffect(() => {
     const pid = enabled ? projectId : null;
     if (!pid) {
-      setContainer(null);
+      adopt(null);
       setLoadState('idle');
       return;
     }
@@ -70,7 +83,7 @@ export function useStoryboardSubjectData(
       })
       .then((c) => {
         if (cancelled || !c) return;
-        setContainer(c);
+        adopt(c);
         setLoadState('ready');
       })
       .catch((err: unknown) => {
@@ -79,6 +92,45 @@ export function useStoryboardSubjectData(
         setLoadState('error');
       });
     return () => { cancelled = true; };
+  }, [enabled, projectId, adopt]);
+
+  /**
+   * 外部变更就地重读（2026-11-28，替代整页刷新）
+   * 自己正在写盘时先记账，写完再读一次，避免拿旧内容盖掉刚写的新内容。
+   */
+  const refreshFromDisk = useCallback((): void => {
+    const pid = projectId;
+    if (!pid || !enabled) return;
+    if (applyingRef.current > 0 || refreshingRef.current) {
+      pendingRefreshRef.current = true;
+      return;
+    }
+    refreshingRef.current = true;
+    void readStoryboardContainer(pid)
+      .then((disk) => {
+        if (!disk) return;
+        const cur = containerRef.current;
+        if (cur && disk.version <= cur.version) return; // 自己写盘的回声 / 旧版本
+        adopt(disk);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        refreshingRef.current = false;
+        if (pendingRefreshRef.current) {
+          pendingRefreshRef.current = false;
+          window.setTimeout(() => refreshRef.current?.(), 0);
+        }
+      });
+  }, [projectId, enabled, adopt]);
+  refreshRef.current = refreshFromDisk;
+
+  useEffect(() => {
+    const pid = enabled ? projectId : null;
+    if (!pid) return;
+    return onContainerExternalChange((detail) => {
+      if (detail.projectId !== pid || !detail.kinds.includes('storyboard')) return;
+      refreshRef.current?.();
+    });
   }, [enabled, projectId]);
 
   const subjects = useMemo(
@@ -107,11 +159,19 @@ export function useStoryboardSubjectData(
   const applyPatch = useCallback(
     (patch: StoryboardContainerPatch | StoryboardContainerPatchFn) => {
       if (!projectId) return;
+      applyingRef.current += 1;
       updateStoryboardContainer(projectId, patch)
-        .then(setContainer)
-        .catch((err: unknown) => console.error('[useStoryboardSubjectData] write container failed:', err));
+        .then(adopt)
+        .catch((err: unknown) => console.error('[useStoryboardSubjectData] write container failed:', err))
+        .finally(() => {
+          applyingRef.current = Math.max(0, applyingRef.current - 1);
+          if (applyingRef.current === 0 && pendingRefreshRef.current) {
+            pendingRefreshRef.current = false;
+            refreshRef.current?.();
+          }
+        });
     },
-    [projectId],
+    [projectId, adopt],
   );
 
   const addSubject = useCallback(

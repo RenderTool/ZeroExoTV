@@ -23,23 +23,26 @@ export interface GroupTabItem {
   dividerBefore?: boolean;
 }
 
-/** 侧边栏导航（纯图标，无文字 label，无数字角标） */
+/** 侧边栏导航：图标 + 常显文字（2026-11-28 用户口径——主体/分镜历史/画布历史/公共资产是一级按钮，
+ *  纯图标要靠 hover 猜，高频操作反而难找；文字常显，宽度仍收在 64 内不挤内容区） */
 export function SidebarNav({ items, active, onChange, theme }: {
   items: GroupTabItem[];
   active: string;
   onChange: (key: string) => void;
   theme: ThemeConfig;
 }): React.ReactElement {
-  // 2026-09-01 约定：视觉规格与主页 AppSidebar 完全一致（40×40 / radius 10 / 间距 4 / 容器 padding 8 10，列宽 60 = SIDEBAR_COLLAPSED），
+  // 2026-09-01 约定：视觉规格与主页 AppSidebar 一致（40×40 / radius 10 / 间距 4 / 容器 padding 8 10，列宽 60 = SIDEBAR_COLLAPSED），
   // 激活态禁用纯色 accent 底（用户：丑陋的红色），改主页同款 accent 18% 透明底 + accent 前景线条图标
   const accent = theme.toolbar.accent;
   return (
     <div style={{
       display: 'flex',
       flexDirection: 'column',
-      gap: 4,
-      padding: '8px 10px',
+      gap: 2,
+      padding: '8px 6px',
       flexShrink: 0,
+      width: 64,
+      boxSizing: 'border-box',
     }}>
       {items.map((item) => {
         const isActive = active === item.key;
@@ -47,9 +50,9 @@ export function SidebarNav({ items, active, onChange, theme }: {
           <div key={item.key} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', flexShrink: 0 }}>
             {item.dividerBefore && (
               <div style={{
-                width: 24,
+                width: 40,
                 height: 1,
-                margin: '4px 0',
+                margin: '6px 0',
                 flexShrink: 0,
                 background: theme.mode === 'dark' ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)',
               }} />
@@ -57,14 +60,18 @@ export function SidebarNav({ items, active, onChange, theme }: {
           <div
             key={item.key}
             onClick={() => onChange(item.key)}
-            // 2026-08-31 修复：纯图标 sidebar 无任何提示，hover 必须显示 label（原生 title，全项目 icon 按钮惯例）
+            // 纯图标 sidebar 无任何提示，hover 必须显示 label（原生 title，全项目 icon 按钮惯例）
             title={item.label}
+            aria-label={item.label}
+            aria-pressed={isActive}
             style={{
               display: 'flex',
+              flexDirection: 'column',
               alignItems: 'center',
               justifyContent: 'center',
-              width: 40,
-              height: 40,
+              gap: 2,
+              width: 52,
+              padding: '6px 0 5px',
               borderRadius: 10,
               cursor: 'pointer',
               background: isActive ? `${accent}18` : 'transparent',
@@ -76,7 +83,7 @@ export function SidebarNav({ items, active, onChange, theme }: {
                 e.currentTarget.style.background = theme.mode === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)';
               }
               // 用户长期偏好：图标 hover 缩放动画（与主页 sidebar 动态图标一致）
-              e.currentTarget.style.transform = 'scale(1.1)';
+              e.currentTarget.style.transform = 'scale(1.06)';
             }}
             onMouseLeave={(e) => {
               if (!isActive) {
@@ -86,6 +93,18 @@ export function SidebarNav({ items, active, onChange, theme }: {
             }}
           >
             {isActive && item.activeIcon ? item.activeIcon : item.icon}
+            <span style={{
+              fontSize: 10,
+              lineHeight: '12px',
+              fontWeight: isActive ? 600 : 400,
+              maxWidth: 52,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              letterSpacing: 0.2,
+            }}>
+              {item.label}
+            </span>
           </div>
           </div>
         );

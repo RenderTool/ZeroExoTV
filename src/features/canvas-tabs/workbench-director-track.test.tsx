@@ -125,6 +125,7 @@ vi.mock('./director-prompt-panel.jsx', () => ({
 }));
 
 import { useCanvasTabStore } from './canvas-tab-store';
+import { publishContainerExternalChange } from '@/platform/container-change-bus';
 import { useViewPrefsStore } from '@/shared/view-prefs';
 import { WorkbenchTabContent, resolveClipStatus, toTimelineClip } from './workbench-tab-content';
 import { WorkbenchMultiTrack } from '@/features/canvas-nodes/storyboard/workbench-multitrack';
@@ -1514,5 +1515,44 @@ describe('2026-11-05 参考图修订：卡片结构 + 选中态 + 六态角标 +
     expect(selected.style.outline).toContain('rgba(68,64,60');
     expect(selected.style.outline).not.toMatch(/0,\s*199,\s*88|#00c758/i);
     expect(selected.style.borderLeftColor).not.toBe('rgb(255, 255, 255)');
+  });
+});
+
+// ===== 外部容器变更就地重读（2026-11-28：整页刷新兜底下线）=====
+
+describe('外部 workbench 变更 → 就地合并（不整页刷新、不清运行态）', () => {
+  it('MCP 写入新片段 → 页面直接出现新片段；同一广播重复到达不重复叠加', async () => {
+    const { container } = await renderWorkbench();
+    expect(orderOf(container)).toEqual(['seg-1', 'seg-2', 'seg-3']);
+
+    // MCP 侧写盘：版本 +1，追加段 4，并改掉段 1 提示词（模拟生成结果回写）
+    const seeded = memfs.get('projects/p-track/entities/workbench.json') as Record<string, unknown>;
+    memfs.set('projects/p-track/entities/workbench.json', {
+      ...seeded,
+      version: 2,
+      updatedAt: new Date().toISOString(),
+      shots: [
+        { ...(seeded.shots as Array<Record<string, unknown>>)[0], imagePrompt: 'MCP 外部写入的新提示词' },
+        ...(seeded.shots as Array<Record<string, unknown>>).slice(1),
+        { id: 'seg-4', number: 4, description: '', shotType: '', duration: 5, imagePrompt: '第四段', status: 'pending', clipState: 'placeholder' },
+      ],
+      totalDuration: 20,
+    });
+
+    publishContainerExternalChange({ projectId: 'p-track', kinds: ['workbench'] });
+    await waitFor(() => expect(orderOf(container)).toEqual(['seg-1', 'seg-2', 'seg-3', 'seg-4']));
+
+    // 同一变更再广播一次（watcher 去抖边界 / focus 对账都会重复通知）：幂等
+    publishContainerExternalChange({ projectId: 'p-track', kinds: ['workbench'] });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(orderOf(container)).toEqual(['seg-1', 'seg-2', 'seg-3', 'seg-4']);
+  });
+
+  it('别的项目 / 别的容器的广播不影响本页', async () => {
+    const { container } = await renderWorkbench();
+    publishContainerExternalChange({ projectId: 'p-other', kinds: ['workbench'] });
+    publishContainerExternalChange({ projectId: 'p-track', kinds: ['storyboard'] });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(orderOf(container)).toEqual(['seg-1', 'seg-2', 'seg-3']);
   });
 });

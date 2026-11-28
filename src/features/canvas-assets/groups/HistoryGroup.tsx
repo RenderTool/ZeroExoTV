@@ -37,12 +37,14 @@ import { assetMayHaveGuide } from '@/features/asset-picker/services/guide-resolv
 import { MediaLightbox } from '@/shared/components/media-lightbox.js';
 import { readStoryboardContainer, readWorkbenchContainer } from '@/entities/slot-containers.js';
 import { readScript, displayEpisodeTitle } from '@/entities/script-store.js';
+import { onContainerExternalChange } from '@/platform/container-change-bus.js';
 import { MultiSelectCheckbox } from '@/features/asset-library/components/multi-select-checkbox.js';
 import { CapsuleTabs } from '@/features/asset-library/components/capsule-tabs.js';
 import type { CanvasAssetsPanelStore } from '../store.js';
 import { sendAssetToWorkbench, sendGuideToWorkbench, sendVideoAsSegmentCover } from '../send-to-workbench.js';
 import { openSubjectLinkDialog } from '@/features/canvas-nodes/storyboard/subject-link-dialog.js';
 import { CategoryChips, EmptyState, PaginationBar, SCROLL_AREA_STYLE, SearchBox, ToolbarRow } from '../components/common.js';
+import { MasonryGrid } from '../components/masonry-grid.js';
 import { IconButton, ThumbBadge, UI_CARD_HOVER_OVERLAY, UI_CARD_INFO_PADDING_X } from '@/shared/ui/index.js';
 import {
   HISTORY_CATEGORIES,
@@ -58,13 +60,7 @@ import {
   type HistorySource,
 } from '../history-utils.js';
 
-/** 卡片栅格唯一规则（2026-11-19 用户口径）：与主体库封面页同一套——repeat(auto-fill, minmax(220px, 1fr)) + gap 16。
- *  主体封面 / 主体状态 / 分镜历史封面 / 分镜版本卡 全部走这里，禁止再出现 260px 上限或瀑布流那一套。 */
-const CARD_GRID_STYLE: React.CSSProperties = {
-  display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
-  gap: 16,
-};
+/** 历史展示统一走瀑布流（2026-11-28 用户口径）；卡片内部仍按真实比例撑开高度。 */
 
 /** 来源 Tab 选择按项目记住（与素材分组 materialScopeTab 同款体验） */
 const HISTORY_SOURCE_PREF_KEY = 'zeroexo.history.sourceTab';
@@ -77,7 +73,49 @@ function readInitialHistorySource(): HistorySource {
   }
 }
 
-/** 历史卡与素材/主体/资产页共用同一套瀑布流列宽断点（不再单独 150px 网格） */
+/** 素材真实比例缓存：导演台产物不写 data.width/height，
+ *  只能靠 <video>/<img> 元数据量出来；量到后回填，瀑布流分列与卡片封面都按它排版。 */
+const ratioCache = new Map<string, number>();
+const ratioListeners = new Set<() => void>();
+
+function rememberRatio(key: string | undefined, ratio: number): void {
+  if (!key || !Number.isFinite(ratio) || ratio <= 0) return;
+  // 极端长条夹到 0.45：再高就一张卡占满整屏（超出部分由 cover 裁掉，不出现黑边）
+  const next = Math.max(0.45, ratio);
+  const prev = ratioCache.get(key);
+  if (prev !== undefined && Math.abs(prev - next) < 0.01) return;
+  ratioCache.set(key, next);
+  ratioListeners.forEach((fn) => fn());
+}
+
+/** 订阅比例缓存：量到新比例后重排瀑布流 */
+function useRatioCacheVersion(): void {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const fn = (): void => bump((v) => v + 1);
+    ratioListeners.add(fn);
+    return () => { ratioListeners.delete(fn); };
+  }, []);
+}
+
+/** 历史卡按素材真实宽高比展示（2026-11-28 用户口径）：
+ *  竖屏 9:16 视频塞进 16:9 框只占中间一条，预览根本不直观；有真实尺寸就按真实比例。 */
+function assetAspectRatio(asset: Asset | undefined): number {
+  const d = (asset?.data ?? {}) as { width?: number; height?: number; storageKey?: string };
+  const w = Number(d.width);
+  const h = Number(d.height);
+  if (w > 0 && h > 0) return Math.max(0.45, w / h);
+  if (asset) {
+    const cached = ratioCache.get(d.storageKey ?? asset.id) ?? ratioCache.get(asset.id);
+    if (cached) return cached;
+  }
+  return 16 / 9;
+}
+
+/** 瀑布流高度估算：封面高度（1/比例）+ 信息区约 0.32 个卡宽 */
+function assetEstimate(asset: Asset | undefined): number {
+  return 1 / assetAspectRatio(asset) + 0.32;
+}
 
 /** 进入视口才渲染子内容（缩略图解析延迟到可见时）；无 IO 环境（jsdom/老浏览器）直接可见 */
 export function LazyVisible({ children }: { children: (visible: boolean) => ReactNode }): React.ReactElement {
@@ -271,8 +309,13 @@ function HistoryCard({ asset, visible, selected, selectMode, onToggleSelect, onP
   const videoRef = useRef<HTMLVideoElement>(null);
   const data = asset.data as { kind: string; dataUrl?: string; url?: string; storageKey?: string; width?: number; height?: number; durationMs?: number; guide?: { id?: string } };
   const isVideo = data.kind === 'video';
-  /** 2026-11-19 用户口径：历史卡与主体卡统一 16:9 封面（contain 不裁图），卡片高度不再随素材比例乱跳 */
-  const coverRatio = '16 / 9';
+  /** 2026-11-28 用户口径：封面按素材真实比例（竖屏视频看清楚）。
+   *  资产记录里没有宽高时，用 <video>/<img> 元数据量一次并回填缓存。 */
+  const mediaKey = data.storageKey ?? asset.id;
+  const coverRatio = `${assetAspectRatio(asset).toFixed(4)} / 1`;
+  const rememberFromVideo = (el: HTMLVideoElement): void => {
+    rememberRatio(mediaKey, el.videoWidth / el.videoHeight);
+  };
   const hasGuide = isVideo && assetMayHaveGuide(asset);
   const isDark = theme.mode === 'dark';
   // 缩略图三档契约（与 asset-card 同款）：未进入视口时不解析（懒加载）
@@ -870,14 +913,16 @@ function HistoryCard({ asset, visible, selected, selectMode, onToggleSelect, onP
               loop
               playsInline
               preload="metadata"
-              style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
+              onLoadedMetadata={(e) => rememberFromVideo(e.currentTarget)}
+              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
             />
           ) : (
             <img
               src={hydrated}
               alt={asset.title}
               loading="lazy"
-              style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
+              onLoad={(e) => rememberRatio(mediaKey, e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)}
+              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
             />
           )
         ) : (
@@ -976,13 +1021,15 @@ function HistoryCard({ asset, visible, selected, selectMode, onToggleSelect, onP
  * ——16:9 固定封面（contain 不裁）+ 名称行 + 元信息行；动作图标在**元信息行右侧**、hover 才浮出。
  * 2026-11-19 用户口径：不要把删除按钮常驻在名称行，也不要浮在封面上。
  */
-function DirectorSegmentCard({ theme, shotId, label, versionLabel, deleteLabel, coverKey, selected, selectMode, onOpen, onToggleSelect, onDelete }: {
+function DirectorSegmentCard({ theme, shotId, label, versionLabel, deleteLabel, coverKey, coverRatio = '16 / 9', selected, selectMode, onOpen, onToggleSelect, onDelete }: {
   theme: ThemeConfig;
   shotId: string;
   label: string;
   versionLabel: string;
   deleteLabel: string;
   coverKey?: string;
+  /** 封面比例（按该片段当前版本素材真实宽高比；缺省 16:9） */
+  coverRatio?: string;
   selected: boolean;
   selectMode: boolean;
   onOpen: () => void;
@@ -1015,9 +1062,9 @@ function DirectorSegmentCard({ theme, shotId, label, versionLabel, deleteLabel, 
           background: 'transparent',
         }}
       >
-        {/* 封面：固定 16:9，与主体卡同一套圆角/边框/悬停蒙版；图片 contain 完整显示不裁切 */}
+        {/* 封面：按片段版本的真实比例（竖屏视频不被 16:9 压扁），contain 不裁 */}
         <div style={{
-          position: 'relative', width: '100%', aspectRatio: '16 / 9', overflow: 'hidden', borderRadius: 12,
+          position: 'relative', width: '100%', aspectRatio: coverRatio, overflow: 'hidden', borderRadius: 12,
           border: `1px solid ${selected ? theme.toolbar.accent : theme.toolbar.border}`,
           background: theme.mode === 'dark' ? 'rgba(255,255,255,0.02)' : '#ffffff',
           display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -1030,7 +1077,8 @@ function DirectorSegmentCard({ theme, shotId, label, versionLabel, deleteLabel, 
               playsInline
               preload="metadata"
               title={label}
-              style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
+              onLoadedMetadata={(e) => rememberRatio(coverKey, e.currentTarget.videoWidth / e.currentTarget.videoHeight)}
+              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
             />
           ) : (
             <Film size={22} style={{ color: theme.toolbar.textMuted }} />
@@ -1100,6 +1148,8 @@ export function HistoryGroup({ store, theme, forcedSource, hideHeader }: {
 }): React.ReactElement {
   const { t } = useTranslation();
   const { message: antdMessage, modal: antdModal } = App.useApp();
+  // 素材真实比例量到后重排瀑布流（生成产物不写 data.width/height，只能靠元数据量）
+  useRatioCacheVersion();
   /** 第一层：来源 Tab（从画布生成 / 从导演台） */
   const [historySource, setHistorySourceState] = useState<HistorySource>(() => forcedSource ?? readInitialHistorySource());
   // 独立入口切换时强制来源，避免同一组件实例保留上一个 tab 的 source 状态（画布历史/导演台串台）
@@ -1161,6 +1211,20 @@ export function HistoryGroup({ store, theme, forcedSource, hideHeader }: {
   /** 分镜视图：合并入口里来源 Tab 切到「分镜」时同样成立（2026-11-16 合并口径） */
   const directorView = forcedSource === 'director' || historySource === 'director';
 
+  /**
+   * 外部变更（MCP / 插件写 storyboard/workbench）→ 本抽屉就地重读归属信息。
+   * 2026-11-28：整页刷新兜底下线后，抽屉不再依赖页面重载来刷新片段/主体归属。
+   */
+  const [containerEpoch, setContainerEpoch] = useState(0);
+  useEffect(() => {
+    if (!projectId) return;
+    return onContainerExternalChange((detail) => {
+      if (detail.projectId !== projectId) return;
+      if (!detail.kinds.includes('storyboard') && !detail.kinds.includes('workbench')) return;
+      setContainerEpoch((v) => v + 1);
+    });
+  }, [projectId]);
+
   /** 主体状态图 storageKey → 主体 kind（画布历史按角色/场景/道具归类的事实依据） */
   useEffect(() => {
     if (!projectId) { setHistoryKeyToKind(new Map()); return; }
@@ -1180,7 +1244,7 @@ export function HistoryGroup({ store, theme, forcedSource, hideHeader }: {
       setHistoryKeyToKind(map);
     }).catch(() => undefined);
     return () => { cancelled = true; };
-  }, [projectId]);
+  }, [projectId, containerEpoch]);
 
   const categoryCounts = useMemo(
     () => countHistoryByCategory(store.allAssets, projectId, historySource, historyKeyToKind),
@@ -1211,7 +1275,7 @@ export function HistoryGroup({ store, theme, forcedSource, hideHeader }: {
       })));
     }).catch(() => undefined);
     return () => { cancelled = true; };
-  }, [directorView, projectId]);
+  }, [directorView, projectId, containerEpoch]);
 
   const shotById = useMemo(
     () => new Map(workbenchShots.map((s) => [s.id, s])),
@@ -1907,8 +1971,15 @@ export function HistoryGroup({ store, theme, forcedSource, hideHeader }: {
                     </div>
                   </div>
                 ))}
-                <div style={CARD_GRID_STYLE}>
-                  {directorGroups.filter((g) => g.shot).map((group) => {
+                <MasonryGrid
+                  items={directorGroups.filter((g) => g.shot)}
+                  minColumnWidth={200}
+                  minColumns={2}
+                  gap={14}
+                  testId="director-segments"
+                  getKey={(group) => group.shotId}
+                  estimate={(group) => assetEstimate(group.versions.find((a) => a.id === group.coverId) ?? group.versions[0])}
+                  renderItem={(group) => {
                     const cover = group.versions.find((a) => a.id === group.coverId) ?? group.versions[0];
                     const coverKey = (cover?.data as { storageKey?: string } | undefined)?.storageKey;
                     const coverId = cover?.id;
@@ -1916,13 +1987,13 @@ export function HistoryGroup({ store, theme, forcedSource, hideHeader }: {
                       + (group.shot?.duration ? ` · ${group.shot.duration}s` : '');
                     return (
                       <DirectorSegmentCard
-                        key={group.shotId}
                         theme={theme}
                         shotId={group.shotId}
                         label={label}
                         versionLabel={t('assetLibrary.segmentVersionCount', '{{n}} 个版本', { n: group.versions.length })}
                         deleteLabel={t('common.delete', { defaultValue: '删除' })}
                         coverKey={coverKey}
+                        coverRatio={`${Math.max(0.4, assetAspectRatio(cover)).toFixed(4)} / 1`}
                         selected={Boolean(selectMode && coverId && selectedIds.has(coverId))}
                         selectMode={selectMode}
                         onToggleSelect={coverId ? () => toggleSelect(coverId) : undefined}
@@ -1948,25 +2019,42 @@ export function HistoryGroup({ store, theme, forcedSource, hideHeader }: {
                         } : undefined}
                       />
                     );
-                  })}
-                </div>
+                  }}
+                />
               </>
             ) : (
               <div data-director-group={activeDirectorGroup.shotId}>
-                {/* 版本卡：与主体封面页同一套栅格（repeat(auto-fill, minmax(220px, 1fr))），不再用瀑布流 */}
-                <div style={CARD_GRID_STYLE}>
-                  {activeDirectorGroup.versions.map((asset, i) => renderCard(asset, {
+                {/* 版本卡：瀑布流 + 真实比例（2026-11-28 用户口径），竖屏视频一眼能看清 */}
+                <MasonryGrid
+                  items={activeDirectorGroup.versions}
+                  minColumnWidth={200}
+                  minColumns={2}
+                  gap={14}
+                  testId="director-versions"
+                  getKey={(asset) => asset.id}
+                  estimate={(asset) => assetEstimate(asset)}
+                  renderItem={(asset, i) => renderCard(asset, {
                     cover: asset.id === activeDirectorGroup.coverId,
                     versionLabel: t('assetLibrary.versionLabel', '第 {{n}} 版', { n: activeDirectorGroup.versions.length - i }),
                     shotId: activeDirectorGroup.shot?.id,
-                  }))}
-                </div>
+                  })}
+                />
               </div>
             )}
           </div>
         ) : (
-          <div style={{ ...CARD_GRID_STYLE, padding: '0 20px 16px' }}>
-            {slice.map((asset) => renderCard(asset))}
+          <div style={{ padding: '0 20px 16px' }}>
+            {/* 画布历史：同一套瀑布流（真实比例），与分镜历史观感一致 */}
+            <MasonryGrid
+              items={slice}
+              minColumnWidth={200}
+              minColumns={2}
+              gap={14}
+              testId="canvas-history"
+              getKey={(asset) => asset.id}
+              estimate={(asset) => assetEstimate(asset)}
+              renderItem={(asset) => renderCard(asset)}
+            />
           </div>
         )}
       </div>

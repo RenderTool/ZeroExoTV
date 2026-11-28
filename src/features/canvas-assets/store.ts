@@ -148,9 +148,9 @@ export function useCanvasAssetsPanel({ onSendToCanvas, module }: UseCanvasAssets
    * 不许再偷偷改掉抽屉里选中的分组——抽屉只记**一个**当前分组，只有该分组在这个模块不可挂载
    * （层级 / 本剧信息是模块专属）时才回落到第一个可见分组，这属于必要的跳转。
    */
-  // 2026-11-28 用户口径：默认落在分镜资产分组（主体 / 分镜历史为高频入口）；
+  // 2026-11-28 用户口径：默认落在「主体」——四个高频入口（主体/分镜历史/画布历史/公共资产）都是一级按钮；
   // 分组在当前模块不可挂载时由下方回落逻辑取第一个可见分组。
-  const [activeGroupState, setActiveGroupState] = useState<DrawerGroup>('history');
+  const [activeGroupState, setActiveGroupState] = useState<DrawerGroup>('subject');
   const activeGroup: DrawerGroup = visibleGroups.includes(activeGroupState)
     ? activeGroupState
     : visibleGroups[0]!;
@@ -184,7 +184,7 @@ export function useCanvasAssetsPanel({ onSendToCanvas, module }: UseCanvasAssets
       // 不再切分组/不抢焦点（剧本正文唯一入口 = 顶部「剧本」页签）。
       if (pending.kind === 'script') return;
       setFocusAssetId(pending.assetId);
-      setGroupForModule('assets');
+      setGroupForModule('library');
       if (['video', 'image', 'audio', 'text'].includes(pending.kind as string)) {
         setMaterialKind(pending.kind as 'all' | 'image' | 'video' | 'audio' | 'text');
       }
@@ -240,7 +240,7 @@ export function useCanvasAssetsPanel({ onSendToCanvas, module }: UseCanvasAssets
       if (kind === 'script') {
         // 本地版（2026-11-02）：剧本为画布强关联资产（建项目即自带），创建不再抢焦点分组
       } else {
-        setGroupForModule('assets');
+        setGroupForModule('library');
         if (['video', 'image', 'audio', 'text'].includes(kind)) {
           setMaterialKind(kind as 'all' | 'image' | 'video' | 'audio' | 'text');
         }
@@ -331,7 +331,7 @@ export function useCanvasAssetsPanel({ onSendToCanvas, module }: UseCanvasAssets
         ? String((created as { id?: string }).id ?? '')
         : '';
       if (target === 'library') setMaterialScopeTab('library');
-      setGroupForModule('assets');
+      setGroupForModule('library');
       const createdKind = (created as { kind?: string } | null)?.kind;
       if (createdKind && ['video', 'image', 'audio', 'text'].includes(createdKind)) {
         setMaterialKind(createdKind as 'image' | 'video' | 'audio' | 'text');
@@ -416,7 +416,7 @@ export function useCanvasAssetsPanel({ onSendToCanvas, module }: UseCanvasAssets
       for (const a of report.created) onAssetCreated(a.id);
       await refreshAssets();
       if (report.created.length > 0) {
-        setGroupForModule('assets');
+        setGroupForModule('library');
         antdMessage.success(
           report.dedupedExisting.length > 0
             ? `已上传 ${report.created.length} 个，另有 ${report.dedupedExisting.length} 个已存在直接复用`
@@ -425,7 +425,7 @@ export function useCanvasAssetsPanel({ onSendToCanvas, module }: UseCanvasAssets
         return;
       }
       if (report.dedupedExisting.length > 0) {
-        setGroupForModule('assets');
+        setGroupForModule('library');
         antdMessage.info(`${report.dedupedExisting.length} 个文件已存在于素材库，已复用（不产生重复记录）`);
         return;
       }
