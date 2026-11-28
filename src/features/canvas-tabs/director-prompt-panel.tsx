@@ -275,6 +275,11 @@ export interface DirectorPromptPanelProps {
    * 缺省 = 不重排不加标签。
    */
   episodeContext?: { activeEpisodeId: string | null; numberById: Record<string, number> };
+  /**
+   * 面板底部附加槽（C-09 P2）：宿主注入片段提交版本面板。
+   * 不传 = 面板结构与之前完全一致。
+   */
+  footerSlot?: React.ReactNode;
   /* 2026-11-04 参数合并：参数收进导轨「参数」浮层面板 + 独立「运行」按钮（DirectorParamsButton/DirectorRunButton，经 multitrack paramsButton/runButton 注入），本面板不再渲染参数控件。 */
 }
 
@@ -296,7 +301,7 @@ function subjectImageToRef(item: ProductionItem, img: ProductionItemImage, baseK
 export const DirectorPromptPanel = memo(function DirectorPromptPanel({
   shared, onSharedChange, shot, shotIndex, totalShots, onPrevShot, onNextShot, onShotChange,
   onJumpShot, onSwapShot, shotLabels,
-  theme, isDark, subjects, subjectTrees, episodeContext,
+  theme, isDark, subjects, subjectTrees, episodeContext, footerSlot,
 }: DirectorPromptPanelProps): ReactElement {
   const { t } = useTranslation();
   const { message } = App.useApp();
@@ -1628,6 +1633,8 @@ export const DirectorPromptPanel = memo(function DirectorPromptPanel({
 
       {/* 2026-11-04 参数合并：参数三件套收进导轨「参数」浮层面板（DirectorParamsButton 浮层面板，
           经 multitrack runParamsRow 注入、「批量」附近右对齐）。此面板不再渲染参数行，全界面唯一一份。 */}
+
+      {footerSlot}
 
     </div>
   );

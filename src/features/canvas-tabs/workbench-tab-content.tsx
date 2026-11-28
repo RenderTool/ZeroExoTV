@@ -95,7 +95,12 @@ import { listAssets, updateAsset } from '@/features/asset-picker/asset-store.js'
 import type { Asset } from '@/features/asset-picker/index.js';
 import { isDeletedKey } from '@/entities/deleted-asset-tombstones.js';
 import { setLockedShotIds, clearLockedShotIds } from '@/features/canvas-assets/director-run-lock.js';
-import { mergeShotVersion, selectShotVersion, selectedShotVersion, shotVersions } from './shot-cache.js';
+import { beginShotSubmission, deleteShotVersion, failShotSubmission, mergeShotVersion, selectShotVersion, selectedShotVersion, shotVersions } from './shot-cache.js';
+import { resolvePreviewShotId, resolvePreviewStage } from './director-preview-binding.js';
+import { DirectorSegmentStrip, type DirectorSegmentStripItem } from './director-segment-strip.js';
+import { pickSegmentThumb, segmentStripState } from './director-segment-strip-state.js';
+import { DirectorShotVersionsPanel } from './director-shot-versions-panel.js';
+import { DirectorPromptDiffModal } from './director-prompt-diff-modal.js';
 import { useComfyuiEndpointStore } from './comfyui-endpoint.js';
 import { normalizeBaseUrl } from './comfyui-bridge-client.js';
 import { reconcileStaleGenerating } from './workbench-stale-generating.js';
@@ -314,6 +319,9 @@ export function WorkbenchTabContent(): React.ReactElement | null {
   /** 片段列表（本地受控；防抖写回容器） */
   const [shots, setShots] = useState<WorkbenchShot[]>([]);
   const [activeShotId, setActiveShotId] = useState<string | null>(null);
+  /** C-09 P3：提示词对比弹层（focusVersionId = 打开时聚焦的提交版本） */
+  const [diffOpen, setDiffOpen] = useState(false);
+  const [diffFocusId, setDiffFocusId] = useState<string | null>(null);
   /** 运行中是否自动跟随正在生成的段；用户手点已完成片段后停止跟随，避免点了又被抢回 */
   const [runAutoFollow, setRunAutoFollow] = useState(true);
   /** 同步锁：点击事件和自动跟随 effect 同一帧内竞争时，以用户点击为准 */
@@ -1158,6 +1166,16 @@ export function WorkbenchTabContent(): React.ReactElement | null {
     return () => window.removeEventListener(WORKBENCH_SET_COVER_EVENT, onSetCover);
   }, [projectId, activeShotId, updateShot, message, t]);
 
+  /** C-09 P2：删除一条提交快照（只动快照；资产、当前启用版本由 deleteShotVersion 自行守卫） */
+  const handleDeleteVersion = useCallback((versionId: string) => {
+    const shot = shotsRef.current.find((s) => s.id === activeShotId) ?? shotsRef.current[0];
+    if (!shot) return;
+    const patch = deleteShotVersion(shot, versionId);
+    if (!patch) return;
+    updateShot(shot.id, patch);
+    message.success(t('director.versionDeleted', '已删除这条提交快照'));
+  }, [activeShotId, updateShot, message, t]);
+
   const toggleRunSelection = useCallback((shotId: string) => {
     setRunSelection((prev) => {
       const next = new Set(prev);
@@ -1465,10 +1483,12 @@ export function WorkbenchTabContent(): React.ReactElement | null {
       runAutoFollowRef.current = true;
       setRunAutoFollow(true);
       let payload;
+      // C-09：提交即建快照——任务号在这里先定下来，占位版本与 MCP 回写版本靠它配对
+      const taskId = `tsk_web_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
       try {
         payload = await attachDirectorReferenceImages(buildDirectorBatchPayload({
           projectId: projectId ?? 'workbench',
-          taskId: `tsk_web_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+          taskId,
           shots: shotsRef.current,
           selectedIds,
           shared: sharedParamsRef.current,
@@ -1479,6 +1499,24 @@ export function WorkbenchTabContent(): React.ReactElement | null {
         setFailedRunIds(new Set(selectedIds));
         message.error(err instanceof Error ? err.message : String(err));
         return;
+      }
+      // 提交瞬间冻结每段提交时的提示词/参数/参考槽/引导帧（之后改提示词不影响这条快照）
+      const shotsById = new Map(shotsRef.current.map((s) => [s.id, s]));
+      for (const segment of payload.segments) {
+        const shot = shotsById.get(segment.shotId);
+        if (!shot) continue;
+        const params = (segment.params ?? {}) as Record<string, unknown>;
+        const referenceKeys = (shot.references ?? [])
+          .map((r) => r.storageKey)
+          .filter((k): k is string => typeof k === 'string' && k.length > 0);
+        const patch = beginShotSubmission(shot, {
+          taskId,
+          prompt: typeof params.prompt === 'string' ? params.prompt : (shot.videoPrompt ?? ''),
+          params,
+          referenceKeys,
+          guideFrames: Number(params.guide_frames) > 0 ? Number(params.guide_frames) : undefined,
+        });
+        if (patch) updateShot(shot.id, patch);
       }
       void comfyRun.startRun({
         projectId: projectId ?? 'workbench',
@@ -1493,6 +1531,13 @@ export function WorkbenchTabContent(): React.ReactElement | null {
         }
         setPendingRunIds(new Set());
         setFailedRunIds(new Set(selectedIds));
+        // 提交失败：占位快照标 failed，保留这次冻结的提示词可追溯
+        const reason = t('director.submitFailed', '提交失败');
+        for (const shot of shotsRef.current) {
+          if (!selected.has(shot.id)) continue;
+          const patch = failShotSubmission(shot, taskId, reason);
+          if (patch) updateShot(shot.id, patch);
+        }
       });
       if (trackMode === 'batch') exitBatchMode();
     },
@@ -1756,6 +1801,25 @@ export function WorkbenchTabContent(): React.ReactElement | null {
     () => visibleShots.map((s) => toTimelineClip(s, firstFrameUrls, runView, failedRunIds)),
     [visibleShots, firstFrameUrls, runView, failedRunIds],
   );
+  // C-09 P1：预览下方片段切换条（只排当前集；四态角标，缩略优先当时那版预览帧）
+  const segmentStripItems = useMemo<DirectorSegmentStripItem[]>(
+    () => visibleShots.map((s) => {
+      const versions = shotVersions(s);
+      const latest = versions.length ? versions[versions.length - 1] : undefined;
+      return {
+        id: s.id,
+        number: s.number,
+        duration: s.duration,
+        state: segmentStripState(s),
+        thumbUrl: pickSegmentThumb({
+          firstFrameUrl: firstFrameUrls[s.id],
+          previewKey: latest?.previewKey,
+          firstFrameKey: s.firstFrameKey,
+        }),
+      };
+    }),
+    [visibleShots, firstFrameUrls],
+  );
 
   // 切项目只清本地运行态，绝不取消上一个项目的云端作业：项目之间是并发排队，
   // 切回来/切过去都不该要求用户点「取消」。
@@ -1852,9 +1916,13 @@ export function WorkbenchTabContent(): React.ReactElement | null {
   // 一作业一段时，插件每次内部的 segment_index 都是 1；必须优先用本次运行的段号，
   // 否则所有批量的实时帧都会被压到第 1 段。
   const previewSegment = comfyRun.currentSegment ?? previewFrame?.segmentIndex;
-  const previewFrameShotId = previewSegment
-    ? comfyRun.segmentShotIds[previewSegment - 1]
-    : undefined;
+  // C-09 P4：段号解析不到时不能把帧丢掉——单段批次/重跑场景一律归到那段（见 director-preview-binding）
+  const previewFrameShotId = resolvePreviewShotId({
+    segmentIndex: previewSegment,
+    segmentShotIds: comfyRun.segmentShotIds,
+    runningShotId,
+    selectedShotId: selectedShot.id,
+  });
   /** 新一次运行期间，旧缓存版本还挂在 selectedShot 上——不能拿旧视频顶替实时预览。 */
   // 2026-11-27：提交窗口期（submitting / 本地 pendingRunIds）也算在跑，
   // 否则重跑已完成段时会先播几秒旧成片，用户以为「点了没反应」。
@@ -1864,6 +1932,12 @@ export function WorkbenchTabContent(): React.ReactElement | null {
     && !!(previewFrame?.image || previewFrame?.video)
     && !!selectedShot
     && (previewFrameShotId ?? runningShotId ?? selectedShot.id) === selectedShot.id;
+  /** 预览区归属（C-09 P4）：本段重跑或有实时帧时，旧成片必须让位给采样画面 */
+  const previewStage = resolvePreviewStage({
+    rerunningSelected,
+    hasLiveFrame: canShowLiveFrame,
+    completedVideoKey,
+  });
 
   // 2026-11-05 固定宽度卡片（220px 基准修订）：WorkbenchMultiTrack 实测导轨容器宽度后回传最终
   // 卡片宽（220/180/160 降级；初始 = 基准 220）。覆盖层（箭头/勾选块/引导缩略）与卡片同 pitch 铺排。
@@ -2031,8 +2105,10 @@ export function WorkbenchTabContent(): React.ReactElement | null {
             // 导演台：无成片时隐藏播放控制条（播放/时间码/进度条只在生成完成后出现）
             hideControlBarWhenNoVideo: true,
             // 只有「当前选中段本身在重跑」才隐藏旧视频；生成其它段时，已完成的段必须能点开播放
-            videoStorageKey: rerunningSelected ? undefined : completedVideoKey,
-            videoStatus: rerunningSelected
+            // C-09 P4：只要本段有实时采样帧，旧成片一律让位——否则重跑已有成片的段会被旧视频顶住，
+            // 预览区看着「没反应」（帧其实收到了，只是被 hasVideo 分支挡掉）。
+            videoStorageKey: previewStage.videoStorageKey,
+            videoStatus: previewStage.generating
               ? 'generating'
               : completedVideoKey ? 'done' : selectedShot.status === 'generating' ? 'generating' : 'idle',
             // 点击片段/片段缩略播放键 → 预览区从 0 起播（2026-11-07 用户反馈修复）
@@ -2046,7 +2122,7 @@ export function WorkbenchTabContent(): React.ReactElement | null {
                状态跟随当前激活片段（selectedShot 切换即联动）。
                未生成 / 生成中（·detail 预留，dry-run 阶段无真实进度）/ 已生成 · Ns / 生成失败（+原因一行）。 */
             placeholderStatus:
-              selectedInRun
+              (selectedInRun || canShowLiveFrame)
                 ? 'generating'
                 : completedVideoKey
                   ? 'done'
@@ -2106,6 +2182,15 @@ export function WorkbenchTabContent(): React.ReactElement | null {
               return `${aspect} · ${size.width}×${size.height}`;
             })(),
           }}
+          videoStageFooter={(
+            <DirectorSegmentStrip
+              theme={theme}
+              isDark={isDark}
+              items={segmentStripItems}
+              selectedId={selectedShot.id}
+              onSelect={(id) => { stopSequence(); selectShotAndPlay(id); }}
+            />
+          )}
           multitrackProps={{
             railExtra: (scriptEpisodeIds.length > 0 || episodeKeys.length > 1) ? (
               <div data-director-episode-switcher style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -2317,6 +2402,17 @@ export function WorkbenchTabContent(): React.ReactElement | null {
           }}
           promptPanelOverride={
             <DirectorPromptPanel
+              footerSlot={(
+                <DirectorShotVersionsPanel
+                  versions={shotVersions(selectedShot)}
+                  selectedVersionId={selectedShot.cache?.selectedVersionId ?? null}
+                  currentPrompt={selectedShot.imagePrompt ?? ''}
+                  theme={theme}
+                  isDark={isDark}
+                  onDiff={(versionId) => { setDiffFocusId(versionId); setDiffOpen(true); }}
+                  onDelete={handleDeleteVersion}
+                />
+              )}
               shared={sharedParams}
               onSharedChange={updateSharedParams}
               shot={shotForPanel ?? selectedShot}
@@ -2758,6 +2854,16 @@ export function WorkbenchTabContent(): React.ReactElement | null {
           selectedId={String(sharedParams.params?.['stylePresetId'] ?? visualStyle?.presetId ?? '') || null}
           onSelect={(preset) => handlePickGlobalStyle(preset)}
           theme={theme}
+        />
+        {/* C-09 P3：提示词对比（切到成功版本自动打开，也可从版本面板「对比」进） */}
+        <DirectorPromptDiffModal
+          open={diffOpen}
+          onClose={() => setDiffOpen(false)}
+          versions={shotVersions(selectedShot)}
+          currentPrompt={selectedShot.imagePrompt ?? ''}
+          focusVersionId={diffFocusId}
+          theme={theme}
+          isDark={isDark}
         />
       </div>
     </CanvasTabContentBoundary>

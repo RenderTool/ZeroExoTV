@@ -115,6 +115,8 @@ const PHASE: Record<string, PluginDirectorPhase> = {
  *  阈值放宽到「排队 1 小时 / 运行 4 小时」只用于兜真正的僵尸任务；连不上服务仍由轮询失败 3 次判定。 */
 const STALE_QUEUED_MS = 60 * 60 * 1000;
 const STALE_RUNNING_MS = 4 * 60 * 60 * 1000;
+/** 预览 WS 断线重连间隔（任务仍在跑时一直重试，避免重跑时看不到采样帧） */
+const PREVIEW_RETRY_MS = 1500;
 
 function pickActiveTask(tasks: PluginTask[]): PluginTask | null {
   const score = (t: PluginTask) => Date.parse(t.updatedAt ?? t.createdAt ?? '') || 0;
@@ -166,6 +168,10 @@ export function usePluginDirectorTask(args: {
   /** 心跳连续失败计数 / 已提示过的任务（同一批只提示一次，不刷屏） */
   const heartbeatFailRef = useRef(0);
   const heartbeatNotifiedRef = useRef<string | null>(null);
+  /** 预览 WS 断线重连（C-09 P4）：wanted = 任务还在跑、需要持续收帧；clientId = 重连目标 */
+  const previewWantedRef = useRef(false);
+  const previewClientIdRef = useRef<string | null>(null);
+  const previewRetryRef = useRef<number | null>(null);
 
   const stopPolling = useCallback(() => {
     if (pollRef.current !== null) window.clearInterval(pollRef.current);
@@ -173,6 +179,14 @@ export function usePluginDirectorTask(args: {
   }, []);
 
   const closePreview = useCallback(() => {
+    // 2026-11-29（C-09 P4）：关闭即「不再需要预览」，重连定时器与目标 clientId 一起清，
+    // 避免任务结束后旧连接自己爬回来。
+    previewWantedRef.current = false;
+    previewClientIdRef.current = null;
+    if (previewRetryRef.current !== null) {
+      window.clearTimeout(previewRetryRef.current);
+      previewRetryRef.current = null;
+    }
     try { wsRef.current?.close(); } catch { /* ignore */ }
     wsRef.current = null;
   }, []);
@@ -182,9 +196,12 @@ export function usePluginDirectorTask(args: {
     closePreview();
     const base = pluginTaskBase();
     if (!base || !clientId || typeof WebSocket !== 'function') return;
+    previewWantedRef.current = true;
+    previewClientIdRef.current = clientId;
     const url = base.replace(/^http/i, 'ws').replace(/\/+$/, '') + `/ws?clientId=${encodeURIComponent(clientId)}`;
-    try {
-      (window as unknown as { __zxPreviewWs?: string }).__zxPreviewWs = url;
+    (window as unknown as { __zxPreviewWs?: string }).__zxPreviewWs = url;
+
+    const open = (): void => {
       const ws = new WebSocket(url);
       ws.binaryType = 'arraybuffer';
       ws.onmessage = (ev) => {
@@ -228,9 +245,23 @@ export function usePluginDirectorTask(args: {
         for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]!);
         setState((s) => ({ ...s, preview: { image: `data:image/jpeg;base64,${btoa(bin)}`, step: s.preview?.step ?? null, totalSteps: s.preview?.totalSteps ?? null, segmentIndex: s.preview?.segmentIndex ?? null } }));
       };
-      ws.onclose = () => { if (wsRef.current === ws) wsRef.current = null; };
+      ws.onclose = () => {
+        if (wsRef.current === ws) wsRef.current = null;
+        // 2026-11-29（C-09 P4）：连接被中途掐断（ComfyUI 重启 / 网络抖动 / 插件重载）不能永久静音。
+        // 任务还在跑就一直按同一 clientId 重连，否则重跑已有成片的段只剩进度、没有采样帧。
+        if (!previewWantedRef.current || previewClientIdRef.current !== clientId) return;
+        if (previewRetryRef.current !== null) return;
+        previewRetryRef.current = window.setTimeout(() => {
+          previewRetryRef.current = null;
+          if (previewWantedRef.current && previewClientIdRef.current === clientId) {
+            try { open(); } catch { /* 下一轮再试 */ }
+          }
+        }, PREVIEW_RETRY_MS);
+      };
       wsRef.current = ws;
-    } catch { /* 预览不可用不阻断任务 */ }
+    };
+
+    try { open(); } catch { /* 预览不可用不阻断任务 */ }
   }, [closePreview]);
 
   const applyTask = useCallback(async (task: PluginTask) => {

@@ -60,7 +60,18 @@ export interface WorkbenchShotVersion {
   params?: Record<string, unknown>;
   sourceVersionId?: string;
   createdAt: string;
-  status: 'done' | 'failed' | 'archived';
+  /** generating = 网页提交瞬间落的占位快照（还没有产物） */
+  status: 'generating' | 'done' | 'failed' | 'archived';
+  /** 提交批次任务号：占位版本与 MCP 回写版本配对、回收占位用 */
+  taskId?: string;
+  /** 提交时的参考槽快照（storageKey 列表），复现当时条件用 */
+  referenceKeys?: string[];
+  /** 提交时的引导帧数（占位版本没有 guide 实体时的唯一线索） */
+  guideFrames?: number;
+  /** 失败原因（status=failed 时有值） */
+  error?: string;
+  /** web-submit = 网页提交占位；mcp-writeback = MCP 回写产物；缺省按回写处理（存量版本） */
+  source?: 'web-submit' | 'mcp-writeback';
 }
 
 export interface WorkbenchShotCache {

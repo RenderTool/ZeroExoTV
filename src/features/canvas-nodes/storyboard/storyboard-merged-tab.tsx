@@ -107,6 +107,11 @@ export interface StoryboardMergedTabProps {
    */
   timelineAccessory?: React.ReactNode;
   /**
+   * 导演台片段切换条（C-09 P1）：渲染在预览画面正下方，与预览同列；
+   * 不传 = 预览仍占满右列（默认行为不变）。
+   */
+  videoStageFooter?: React.ReactNode;
+  /**
    * 2026-11-05 导演台参考图修订：导轨高度固定（由卡片高度 + 固定 padding 决定）。
    * true 时不渲染水平分割手柄、不接受高度拖拽；窗口变化只影响横向 220/180/160 档位。
    * 缺省 false = 出片页保留原有高度拖拽行为，零变化。
@@ -123,7 +128,7 @@ export interface StoryboardMergedTabProps {
 }
 
 export const StoryboardMergedTab = memo(function StoryboardMergedTab({
-  entities, showAssetSidebar = true, assetPanelProps, videoStageProps, timelineProps, multitrackProps, promptDockProps, promptSubjectChips, promptExtraActions, promptReadonlyText, promptPanelOverride, timelineAccessory, railHeightFixed = false, videoPreviewOnly, promptRatioDefault, promptRatioStorageKey, theme, isDark,
+  entities, showAssetSidebar = true, assetPanelProps, videoStageProps, timelineProps, multitrackProps, promptDockProps, promptSubjectChips, promptExtraActions, promptReadonlyText, promptPanelOverride, timelineAccessory, videoStageFooter, railHeightFixed = false, videoPreviewOnly, promptRatioDefault, promptRatioStorageKey, theme, isDark,
 }: StoryboardMergedTabProps): ReactElement {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -483,9 +488,13 @@ title={t('storyboard.dragResize', '拖拽调整宽度')}
 <div style={{ width: 2, height: 40, background: dividerColor, borderRadius: 1 }} />
 </div>
 
-{/* 右列：视频预览（与提示词区等高，不向下延伸到轨道区；videoPreviewOnly 透传隐藏控制条） */}
-<div data-wb="video-preview" style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+{/* 右列：视频预览（与提示词区等高，不向下延伸到轨道区；videoPreviewOnly 透传隐藏控制条）。
+    下部可选挂片段切换条（C-09 P1）：预览 flex:1 + minHeight:0 让位，不挤压画面。 */}
+<div data-wb="video-preview" style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+<div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
 <StoryboardVideoStage theme={theme} isDark={isDark} disableLoop={!!videoPreviewOnly} {...videoStageProps} />
+</div>
+{videoStageFooter ?? null}
 </div>
 </div>
 
