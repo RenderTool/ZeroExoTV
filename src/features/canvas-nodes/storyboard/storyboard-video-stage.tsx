@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactElement, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Play, Pause, Volume2, VolumeX, Maximize } from 'lucide-react';
+import { Play, Pause, Volume2, VolumeX, Maximize, Download } from 'lucide-react';
 // 铁律：图标一律 lucide + 模块级 icons.ts Map，禁止 emoji 字符（2026-08-31）
 import { CANVAS_NODE_ICONS } from '../icons.js';
 import { useHydratedContent, AISkeleton } from '@zeroexo/plugin-nodes';
@@ -116,6 +116,11 @@ export interface StoryboardVideoStageProps {
    * 出片工作台等由时间轴主时钟驱动的路径不传此开关，控制条行为保持原样（整轨播放需要）。
    */
   hideControlBarWhenNoVideo?: boolean;
+  /**
+   * 预览区下载按钮（2026-11-29 用户要求）：有可播视频时控制条出现下载键，
+   * 把当前源存成本地文件；downloadName 为建议文件名（缺省 clip.mp4）。
+   */
+  downloadName?: string;
 
   /**
    * 2026-11-04 参数合并（约定）：预览区只读文字标签（如「16:9 · 1512×840」），
@@ -334,6 +339,7 @@ export const StoryboardVideoStage = memo(function StoryboardVideoStage({
   hideControls = false,
   disableLoop = false,
   hideControlBarWhenNoVideo = false,
+  downloadName,
   paramsLabel,
   theme, isDark,
 }: StoryboardVideoStageProps): ReactElement {
@@ -434,6 +440,29 @@ export const StoryboardVideoStage = memo(function StoryboardVideoStage({
     v.muted = !v.muted;
     setMuted(v.muted);
   }, []);
+  /**
+   * 下载当前预览视频：blob 下载（保留原文件名语义），
+   * 跨域取不到 blob 时退回新窗口打开源地址，不让点击无声失败。
+   */
+  const downloadVideo = useCallback(async () => {
+    if (!resolvedSrc) return;
+    const name = downloadName?.trim() || 'clip.mp4';
+    try {
+      const res = await fetch(resolvedSrc);
+      if (!res.ok) throw new Error(String(res.status));
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch {
+      window.open(resolvedSrc, '_blank', 'noopener');
+    }
+  }, [resolvedSrc, downloadName]);
   /**
    * 全屏对象 = 舞台根节点（2026-09-02）：
    * 此前对 <video> 元素调 requestFullscreen，全屏里只剩裸视频 ——
@@ -832,6 +861,12 @@ export const StoryboardVideoStage = memo(function StoryboardVideoStage({
           <button type="button" onClick={toggleMute} style={ctrlBtnStyle} title={muted ? t('storyboard.unmute', '取消静音') : t('storyboard.mute', '静音')}>
             {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
           </button>
+          {/* 下载当前视频（2026-11-29 用户要求：预览区要有下载按钮） */}
+          {hasVideo && resolvedSrc ? (
+            <button type="button" data-video-download onClick={downloadVideo} style={ctrlBtnStyle} title={t('storyboard.download', '下载')}>
+              <Download size={15} />
+            </button>
+          ) : null}
           {/* 全屏：单一控制（2026-11-04 约定：不再有「全屏播放全部/本片段」第二层菜单按钮，
               范围跟随当前播放模式） */}
           <button type="button" onClick={handleFullscreenClick} style={ctrlBtnStyle} title={t('storyboard.fullscreen', '全屏')}>

@@ -95,11 +95,10 @@ import { listAssets, updateAsset } from '@/features/asset-picker/asset-store.js'
 import type { Asset } from '@/features/asset-picker/index.js';
 import { isDeletedKey } from '@/entities/deleted-asset-tombstones.js';
 import { setLockedShotIds, clearLockedShotIds } from '@/features/canvas-assets/director-run-lock.js';
-import { beginShotSubmission, deleteShotVersion, failShotSubmission, mergeShotVersion, selectShotVersion, selectedShotVersion, shotVersions } from './shot-cache.js';
+import { beginShotSubmission, expireStaleSubmissions, failShotSubmission, mergeShotVersion, selectShotVersion, selectedShotVersion, shotVersions } from './shot-cache.js';
 import { resolvePreviewShotId, resolvePreviewStage } from './director-preview-binding.js';
-import { DirectorSegmentStrip, type DirectorSegmentStripItem } from './director-segment-strip.js';
-import { pickSegmentThumb, segmentStripState } from './director-segment-strip-state.js';
-import { DirectorShotVersionsPanel } from './director-shot-versions-panel.js';
+import { isHttpUrl, pickVersionThumb, sortVersionsAsc, versionSeconds, versionSummary } from './director-versions-model.js';
+import { DirectorVersionStrip, type DirectorVersionStripItem, versionStripState } from './director-version-strip.js';
 import { DirectorPromptDiffModal } from './director-prompt-diff-modal.js';
 import { useComfyuiEndpointStore } from './comfyui-endpoint.js';
 import { normalizeBaseUrl } from './comfyui-bridge-client.js';
@@ -1166,15 +1165,16 @@ export function WorkbenchTabContent(): React.ReactElement | null {
     return () => window.removeEventListener(WORKBENCH_SET_COVER_EVENT, onSetCover);
   }, [projectId, activeShotId, updateShot, message, t]);
 
-  /** C-09 P2：删除一条提交快照（只动快照；资产、当前启用版本由 deleteShotVersion 自行守卫） */
-  const handleDeleteVersion = useCallback((versionId: string) => {
-    const shot = shotsRef.current.find((s) => s.id === activeShotId) ?? shotsRef.current[0];
+  /** C-09 P1：切到本段某一版（预览源跟 selectedVersionId 走，自动重起播） */
+  const handleSelectVersion = useCallback((versionId: string) => {
+    const shot = shotsRef.current.find((s) => s.id === activeShotId);
     if (!shot) return;
-    const patch = deleteShotVersion(shot, versionId);
+    if (shot.cache?.selectedVersionId === versionId) return;
+    const patch = selectShotVersion(shot, versionId);
     if (!patch) return;
     updateShot(shot.id, patch);
-    message.success(t('director.versionDeleted', '已删除这条提交快照'));
-  }, [activeShotId, updateShot, message, t]);
+    setPreviewAutoPlayKey((k) => k + 1);
+  }, [activeShotId, updateShot]);
 
   const toggleRunSelection = useCallback((shotId: string) => {
     setRunSelection((prev) => {
@@ -1801,26 +1801,6 @@ export function WorkbenchTabContent(): React.ReactElement | null {
     () => visibleShots.map((s) => toTimelineClip(s, firstFrameUrls, runView, failedRunIds)),
     [visibleShots, firstFrameUrls, runView, failedRunIds],
   );
-  // C-09 P1：预览下方片段切换条（只排当前集；四态角标，缩略优先当时那版预览帧）
-  const segmentStripItems = useMemo<DirectorSegmentStripItem[]>(
-    () => visibleShots.map((s) => {
-      const versions = shotVersions(s);
-      const latest = versions.length ? versions[versions.length - 1] : undefined;
-      return {
-        id: s.id,
-        number: s.number,
-        duration: s.duration,
-        state: segmentStripState(s),
-        thumbUrl: pickSegmentThumb({
-          firstFrameUrl: firstFrameUrls[s.id],
-          previewKey: latest?.previewKey,
-          firstFrameKey: s.firstFrameKey,
-        }),
-      };
-    }),
-    [visibleShots, firstFrameUrls],
-  );
-
   // 切项目只清本地运行态，绝不取消上一个项目的云端作业：项目之间是并发排队，
   // 切回来/切过去都不该要求用户点「取消」。
   const runProjectRef = useRef(projectId);
@@ -1829,6 +1809,19 @@ export function WorkbenchTabContent(): React.ReactElement | null {
     runProjectRef.current = projectId;
     comfyRun.reset();
   }, [projectId, comfyRun.reset]);
+
+  // C-09 P4：打开工程时回收过期占位——页面崩溃/关标签后没人回写，
+  // generating 会一直挂着显示「生成中」；超过 6 小时一律标 failed（提示词保留可删）。
+  const expiredSubmissionsForRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (loadState !== 'ready') return;
+    if (expiredSubmissionsForRef.current === projectId) return;
+    expiredSubmissionsForRef.current = projectId;
+    for (const shot of shotsRef.current) {
+      const patch = expireStaleSubmissions(shot, 6 * 60 * 60 * 1000);
+      if (patch) updateShot(shot.id, patch);
+    }
+  }, [loadState, projectId, updateShot]);
 
   const selectedShot: WorkbenchShot = visibleShots.find((s) => s.id === activeShotId) ?? visibleShots[0] ?? {
     id: '__empty__',
@@ -1844,6 +1837,35 @@ export function WorkbenchTabContent(): React.ReactElement | null {
     paramValues: {},
   };
   const selectedShotIndex = selectedShot ? visibleShots.findIndex((s) => s.id === selectedShot.id) : 0;
+
+  // C-09 P1：预览下方 = 当前片段的版本切换条（淘宝式缩略，点一下看那一版）。
+  // 数据源就是该段 cache.versions（提交即写入，生成中的占位天然在末尾，带实时采样帧）。
+  const versionStripItems = useMemo<DirectorVersionStripItem[]>(() => {
+    const list = sortVersionsAsc(selectedShot.cache?.versions ?? []);
+    const liveFrame = firstFrameUrls[selectedShot.id];
+    return list.map((v, i) => {
+      const state = versionStripState(v);
+      const thumb = pickVersionThumb({
+        previewKey: v.previewKey,
+        firstFrameUrl: state === 'generating' ? liveFrame : undefined,
+      });
+      return {
+        id: v.id,
+        number: i + 1,
+        seconds: versionSeconds(v, selectedShot.duration),
+        state,
+        coverKey: v.storageKey || undefined,
+        thumbUrl: isHttpUrl(thumb) ? thumb : undefined,
+        hint: versionSummary(v),
+      };
+    });
+  }, [selectedShot, firstFrameUrls]);
+
+
+  const selectedVersions = useMemo(
+    () => sortVersionsAsc(shotVersions(selectedShot)),
+    [selectedShot],
+  );
 
   // 切片段/切版本时视频源会变：重新起播，避免停在新版本第一帧不动（loop 由播放器负责）
   const lastAutoPlayVideoRef = useRef<string>('');
@@ -2104,6 +2126,8 @@ export function WorkbenchTabContent(): React.ReactElement | null {
           videoStageProps={{
             // 导演台：无成片时隐藏播放控制条（播放/时间码/进度条只在生成完成后出现）
             hideControlBarWhenNoVideo: true,
+            // 预览区下载：文件名带段号，落到本地一眼知道是哪一段
+            downloadName: `${t('director.clipShort', '片段')}${String(selectedShot.number).padStart(2, '0')}.mp4`,
             // 只有「当前选中段本身在重跑」才隐藏旧视频；生成其它段时，已完成的段必须能点开播放
             // C-09 P4：只要本段有实时采样帧，旧成片一律让位——否则重跑已有成片的段会被旧视频顶住，
             // 预览区看着「没反应」（帧其实收到了，只是被 hasVideo 分支挡掉）。
@@ -2182,13 +2206,14 @@ export function WorkbenchTabContent(): React.ReactElement | null {
               return `${aspect} · ${size.width}×${size.height}`;
             })(),
           }}
+          /* C-09 P1：预览下方 = 本片段版本切换条（点哪版看哪版；生成中占一个插槽） */
           videoStageFooter={(
-            <DirectorSegmentStrip
+            <DirectorVersionStrip
               theme={theme}
               isDark={isDark}
-              items={segmentStripItems}
-              selectedId={selectedShot.id}
-              onSelect={(id) => { stopSequence(); selectShotAndPlay(id); }}
+              items={versionStripItems}
+              selectedId={selectedShot.cache?.selectedVersionId || versionStripItems[versionStripItems.length - 1]?.id || null}
+              onSelect={handleSelectVersion}
             />
           )}
           multitrackProps={{
@@ -2402,17 +2427,13 @@ export function WorkbenchTabContent(): React.ReactElement | null {
           }}
           promptPanelOverride={
             <DirectorPromptPanel
-              footerSlot={(
-                <DirectorShotVersionsPanel
-                  versions={shotVersions(selectedShot)}
-                  selectedVersionId={selectedShot.cache?.selectedVersionId ?? null}
-                  currentPrompt={selectedShot.imagePrompt ?? ''}
-                  theme={theme}
-                  isDark={isDark}
-                  onDiff={(versionId) => { setDiffFocusId(versionId); setDiffOpen(true); }}
-                  onDelete={handleDeleteVersion}
-                />
-              )}
+              /* C-09 P3：比对入口融进标题行胶囊组（时长/引导/问AI 同一排），有生成版本才可点 */
+              compareEnabled={selectedVersions.length > 0}
+              onCompare={() => {
+                const focused = selectedShot.cache?.selectedVersionId || selectedVersions[selectedVersions.length - 1]!.id;
+                setDiffFocusId(focused);
+                setDiffOpen(true);
+              }}
               shared={sharedParams}
               onSharedChange={updateSharedParams}
               shot={shotForPanel ?? selectedShot}

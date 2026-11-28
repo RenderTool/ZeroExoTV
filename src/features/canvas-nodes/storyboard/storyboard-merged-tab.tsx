@@ -107,8 +107,8 @@ export interface StoryboardMergedTabProps {
    */
   timelineAccessory?: React.ReactNode;
   /**
-   * 导演台片段切换条（C-09 P1）：渲染在预览画面正下方，与预览同列；
-   * 不传 = 预览仍占满右列（默认行为不变）。
+   * 预览画面下方的片段快速切换条（C-09 P1，淘宝式整集缩略）；
+   * 不传 = 预览占满右列（默认行为不变）。
    */
   videoStageFooter?: React.ReactNode;
   /**

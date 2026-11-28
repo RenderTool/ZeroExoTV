@@ -53,8 +53,7 @@ export function sortVersionsAsc(versions: readonly WorkbenchShotVersion[]): Work
   });
 }
 
-/** 首行摘要（跳过空行；空白压缩；超长截断） */
-export function versionSummary(version: Pick<WorkbenchShotVersion, 'prompt'> | undefined, max = 56): string {
+/** 首行摘要（跳过空行；空白压缩；超长截断） */export function versionSummary(version: Pick<WorkbenchShotVersion, 'prompt'> | undefined, max = 56): string {
   const prompt = version?.prompt ?? '';
   const line = prompt.split('\n').map((l) => l.trim()).find((l) => l.length > 0) ?? '';
   const flat = line.replace(/\s+/g, ' ');
@@ -62,7 +61,6 @@ export function versionSummary(version: Pick<WorkbenchShotVersion, 'prompt'> | u
 }
 
 export type AgeUnit = 'now' | 'minute' | 'hour' | 'day';
-
 export function humanizeAge(ms: number): { unit: AgeUnit; value: number } {
   if (!Number.isFinite(ms) || ms < 0) return { unit: 'now', value: 0 };
   const minutes = Math.floor(ms / 60_000);
@@ -214,4 +212,37 @@ export function diffToMarkdown(diff: PromptDiff, labels: { before: string; after
   }
   if (!diff.changed) out.push('（无差异）');
   return out.join('\n');
+}
+
+// ===== 版本切图条辅助（C-09 P1，2026-11-29 口径修正） =====
+
+/** 只认 http(s)（插件 view URL / 本地媒体 URL），其余交给占位 */
+export function isHttpUrl(value: string | undefined | null): value is string {
+  return typeof value === 'string' && /^https?:\/\//i.test(value);
+}
+
+/** 版本缩略图：优先插件预览帧 URL，其次首帧，再兜底 undefined */
+export function pickVersionThumb(args: {
+  previewKey?: string;
+  firstFrameUrl?: string;
+  firstFrameKey?: string;
+}): string | undefined {
+  if (isHttpUrl(args.previewKey)) return args.previewKey;
+  if (isHttpUrl(args.firstFrameUrl)) return args.firstFrameUrl;
+  if (isHttpUrl(args.firstFrameKey)) return args.firstFrameKey;
+  return undefined;
+}
+
+/** 版本时长（秒）：参数帧数/帧率优先，缺了回落片段时长 */
+export function versionSeconds(
+  version: Pick<WorkbenchShotVersion, 'params'> | undefined,
+  fallback: number,
+): number {
+  const params = version?.params ?? {};
+  const frames = Number(params['frames']);
+  const fps = Number(params['frame_rate'] ?? params['fps'] ?? 24);
+  if (Number.isFinite(frames) && frames > 0 && Number.isFinite(fps) && fps > 0) {
+    return Math.max(1, Math.round(frames / fps));
+  }
+  return Math.max(0, Math.round(fallback || 0));
 }

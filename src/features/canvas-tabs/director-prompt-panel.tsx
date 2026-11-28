@@ -30,7 +30,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
 import { App, Checkbox, Dropdown, InputNumber, Popover, Select } from 'antd';
-import { ChevronDown, ChevronLeft, ChevronRight, Sparkles, Film, Image as ImageIcon, Music, Plus, Waypoints, X, ArrowLeftRight } from 'lucide-react';
+import { ArrowLeftRight, ChevronDown, ChevronLeft, ChevronRight, GitCompare, Image as ImageIcon, Film, Music, Plus, Sparkles, Waypoints, X } from 'lucide-react';
 import { buildShotAiBrief } from './shot-ai-brief.js';
 import { getCurrentCanvasId } from '@/shared/current-canvas-id.js';
 import type { ThemeConfig } from '@zeroexo/shared';
@@ -276,10 +276,11 @@ export interface DirectorPromptPanelProps {
    */
   episodeContext?: { activeEpisodeId: string | null; numberById: Record<string, number> };
   /**
-   * 面板底部附加槽（C-09 P2）：宿主注入片段提交版本面板。
-   * 不传 = 面板结构与之前完全一致。
+   * 版本比对（C-09 P3）：入口融进标题行胶囊组（挨着时长/引导/问AI），
+   * 不在画面里浮按钮；compareEnabled = 本段是否已有可比对的生成版本。
    */
-  footerSlot?: React.ReactNode;
+  onCompare?: () => void;
+  compareEnabled?: boolean;
   /* 2026-11-04 参数合并：参数收进导轨「参数」浮层面板 + 独立「运行」按钮（DirectorParamsButton/DirectorRunButton，经 multitrack paramsButton/runButton 注入），本面板不再渲染参数控件。 */
 }
 
@@ -301,7 +302,7 @@ function subjectImageToRef(item: ProductionItem, img: ProductionItemImage, baseK
 export const DirectorPromptPanel = memo(function DirectorPromptPanel({
   shared, onSharedChange, shot, shotIndex, totalShots, onPrevShot, onNextShot, onShotChange,
   onJumpShot, onSwapShot, shotLabels,
-  theme, isDark, subjects, subjectTrees, episodeContext, footerSlot,
+  theme, isDark, subjects, subjectTrees, episodeContext, onCompare, compareEnabled,
 }: DirectorPromptPanelProps): ReactElement {
   const { t } = useTranslation();
   const { message } = App.useApp();
@@ -1293,6 +1294,22 @@ export const DirectorPromptPanel = memo(function DirectorPromptPanel({
             2026-11-04 第八条C（用户更正）：编号胶囊「分镜 N」删除——两种编号标签均不再显示，
             当前片段靠激活态与上方表格高亮表达；「分镜」字样全区域清零 */}
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
+          {/* C-09 P3：版本比对入口——融在标题行胶囊组里（时长/引导/问AI 同一排），不浮在画面上 */}
+          {onCompare ? (
+            <button
+              type="button"
+              data-director-compare
+              disabled={!compareEnabled}
+              style={{ ...capsuleStyle, gap: 4, cursor: compareEnabled ? 'pointer' : 'default', opacity: compareEnabled ? 1 : 0.45 }}
+              title={compareEnabled
+                ? t('director.diffButtonTitle', '对比这次生成的提示词与当前编辑')
+                : t('director.diffDisabledTitle', '本片段还没有可对比的生成版本')}
+              onClick={() => { if (compareEnabled) onCompare(); }}
+            >
+              <GitCompare size={12} />
+              {t('director.diffButton', '比对')}
+            </button>
+          ) : null}
           <Popover
               trigger="click"
               placement="bottomLeft"
@@ -1428,7 +1445,9 @@ export const DirectorPromptPanel = memo(function DirectorPromptPanel({
             >
               <ThumbImage
                 kind="video"
-                storageKey={shot.guide.storageKey}
+                /* 引导预览 = 来源视频首帧；guide 快照没带键时回落到当前片段产物，
+                   不把「资产无存储键」这种内部原因直接摔给用户 */
+                storageKey={shot.guide.storageKey || shot.media?.storageKey}
                 url={shot.guide.url}
                 width={64}
                 height={64}
@@ -1490,7 +1509,12 @@ export const DirectorPromptPanel = memo(function DirectorPromptPanel({
                 data-guide-x={shot.guide.id}
                 aria-label={t('director.guideRemove', '移除引导')}
                 title={t('director.guideRemove', '移除引导')}
-                onClick={(e) => { e.stopPropagation(); onShotChange({ guide: undefined }); }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  /* 引导图标即开关（既有约定）：移除 = 手动引导清空 + 段间引导关闭，
+                     否则自动投影会立刻把上一段引导补回来，用户看到的就是「关不掉」。 */
+                  onShotChange({ guide: undefined, continuation: { enabled: false } });
+                }}
                 style={{
                   position: 'absolute', top: 2, right: 2, width: 18, height: 18, padding: 0, zIndex: 10,
                   borderRadius: '50%', border: `1px solid ${palette.popBorder}`, background: palette.popBg,
@@ -1532,7 +1556,7 @@ export const DirectorPromptPanel = memo(function DirectorPromptPanel({
                   <button
                     type="button"
                     data-guide-remove-visible
-                    onClick={(e) => { e.stopPropagation(); setHoverGuide(false); onShotChange({ guide: undefined }); }}
+                    onClick={(e) => { e.stopPropagation(); setHoverGuide(false); onShotChange({ guide: undefined, continuation: { enabled: false } }); }}
                     style={{
                       alignSelf: 'flex-start', height: 24, padding: '0 8px', borderRadius: 5,
                       border: `1px solid ${palette.popBorder}`, background: 'transparent',
@@ -1634,8 +1658,7 @@ export const DirectorPromptPanel = memo(function DirectorPromptPanel({
       {/* 2026-11-04 参数合并：参数三件套收进导轨「参数」浮层面板（DirectorParamsButton 浮层面板，
           经 multitrack runParamsRow 注入、「批量」附近右对齐）。此面板不再渲染参数行，全界面唯一一份。 */}
 
-      {footerSlot}
-
+      
     </div>
   );
 });

@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  buildPromptDiff, diffLines, diffToMarkdown, humanizeAge, sortVersionsAsc, splitPromptSections, versionSummary,
+  buildPromptDiff, diffLines, diffToMarkdown, humanizeAge, isHttpUrl, pickVersionThumb, sortVersionsAsc, splitPromptSections, versionSeconds, versionSummary,
 } from './director-versions-model.js';
 import type { WorkbenchShotVersion } from '@/features/canvas-nodes/storyboard/workbench-types.js';
 
@@ -112,5 +112,22 @@ describe('四节切分与 diff', () => {
     expect(md).toContain('- Wide shot of the camp.');
     expect(md).toContain('+ Wide shot of the camp at dusk.');
     expect(md).not.toContain('Wind and crackling fire.');
+  });
+});
+
+describe('版本切图条辅助', () => {
+  it('缩略图只认 http(s)，本地键一律忽略', () => {
+    expect(isHttpUrl('https://x/y.webp')).toBe(true);
+    expect(isHttpUrl('cas:abc')).toBe(false);
+    expect(pickVersionThumb({ previewKey: 'image:assets/x.webp', firstFrameUrl: 'https://a/b.webp' })).toBe('https://a/b.webp');
+    expect(pickVersionThumb({ previewKey: 'https://p.webp', firstFrameUrl: 'https://a/b.webp' })).toBe('https://p.webp');
+    expect(pickVersionThumb({})).toBeUndefined();
+  });
+
+  it('版本时长优先帧数/帧率，缺了回落片段时长', () => {
+    expect(versionSeconds({ params: { frames: 240, frame_rate: 24 } }, 5)).toBe(10);
+    expect(versionSeconds({ params: { frames: 240, fps: 24 } }, 5)).toBe(10);
+    expect(versionSeconds({ params: {} }, 11)).toBe(11);
+    expect(versionSeconds(undefined, 0)).toBe(0);
   });
 });

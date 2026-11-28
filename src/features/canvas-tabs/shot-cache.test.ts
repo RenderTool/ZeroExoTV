@@ -9,6 +9,7 @@ import type { WorkbenchShot, WorkbenchShotVersion } from '@/features/canvas-node
 import {
   beginShotSubmission,
   deleteShotVersion,
+  expireStaleSubmissions,
   failShotSubmission,
   mergeShotVersion,
   pendingVersionId,
@@ -107,6 +108,85 @@ describe('片段缓存版本', () => {
     expect(shotVersions(merged)).toHaveLength(2);
     expect(merged.cache?.versions.some((v) => v.id === 'ver-legacy-s1')).toBe(true);
   });
+
+  it('切历史版本复原当时的提交现场：提示词、参考槽挂载、引导', () => {
+    let s = shot({
+      imagePrompt: '现在的提示词',
+      references: [{ id: 'r-keep', kind: 'image', title: '长老', storageKey: 'cas:elder.png', slotNo: 1 }],
+      guide: { id: 'gd_now' },
+    });
+    const v1 = version({
+      id: 'ver_1',
+      storageKey: 'cas:v1.mp4',
+      prompt: '# 第一版\n\n营地全景',
+      referenceKeys: ['cas:elder.png', 'cas:baby.png'],
+      guide: { id: 'gd_old' },
+      createdAt: '2026-11-15T01:00:00.000Z',
+    });
+    s = { ...s, ...mergeShotVersion(s, v1) } as WorkbenchShot;
+    s = { ...s, imagePrompt: '现在的提示词', references: [{ id: 'r-keep', kind: 'image', title: '长老', storageKey: 'cas:elder.png', slotNo: 1 }], guide: { id: 'gd_now' } } as WorkbenchShot;
+
+    const patch = selectShotVersion(s, 'ver_1')!;
+    const next = { ...s, ...patch } as WorkbenchShot;
+    expect(next.imagePrompt).toBe('# 第一版\n\n营地全景');
+    expect(next.guide?.id).toBe('gd_old');
+    expect(next.references?.map((r) => r.storageKey)).toEqual(['cas:elder.png', 'cas:baby.png']);
+    // 快照里有、现已摘下的槽位补占位，不丢挂载
+    expect(next.references?.[1]?.title).toBe('baby.png');
+    // 原有槽位元数据原样保留
+    expect(next.references?.[0]?.title).toBe('长老');
+  });
+
+  it('切版本复原引导：同一条引导保留预览来源，不再报「资产无存储键」', () => {
+    const s = shot({
+      guide: { id: 'gd_same', frames: 22, title: '片段视频', storageKey: 'cas:prev.mp4', url: 'http://x/prev.mp4' },
+      media: { storageKey: 'cas:cur.mp4', source: 'generated', createdAt: '2026-11-15T02:00:00.000Z' },
+    });
+    const merged = {
+      ...s,
+      ...mergeShotVersion(s, version({
+        id: 'ver_1',
+        storageKey: 'cas:v1.mp4',
+        guide: { id: 'gd_same', frames: 22, sha256: 'abc' },
+        createdAt: '2026-11-15T01:00:00.000Z',
+      })),
+    } as WorkbenchShot;
+    const next = { ...merged, ...selectShotVersion(merged, 'ver_1') } as WorkbenchShot;
+    expect(next.guide?.id).toBe('gd_same');
+    expect(next.guide?.storageKey).toBe('cas:prev.mp4');
+    expect(next.guide?.title).toBe('片段视频');
+  });
+
+  it('切到另一条引导：预览回落到该版本产物，不沿用别的视频', () => {
+    const s = shot({
+      guide: { id: 'gd_a', frames: 22, storageKey: 'cas:a.mp4', url: 'http://x/a.mp4' },
+      media: { storageKey: 'cas:cur.mp4', source: 'generated', createdAt: '2026-11-15T02:00:00.000Z' },
+    });
+    const merged = {
+      ...s,
+      ...mergeShotVersion(s, version({
+        id: 'ver_2',
+        storageKey: 'cas:v2.mp4',
+        guide: { id: 'gd_b', frames: 22 },
+        createdAt: '2026-11-15T01:00:00.000Z',
+      })),
+    } as WorkbenchShot;
+    const next = { ...merged, ...selectShotVersion(merged, 'ver_2') } as WorkbenchShot;
+    expect(next.guide?.id).toBe('gd_b');
+    expect(next.guide?.storageKey).toBe('cas:v2.mp4');
+    expect(next.guide?.url).toBeUndefined();
+  });
+
+  it('切版本不动没有快照信息的输入（存量版本不猜）', () => {
+    const s = shot({
+      imagePrompt: '我的编辑',
+      references: [{ id: 'r1', kind: 'image', title: '长老', storageKey: 'cas:elder.png' }],
+    });
+    const merged = { ...s, ...mergeShotVersion(s, version({ id: 'ver_old', storageKey: 'cas:old.mp4', createdAt: '2026-11-10T00:00:00.000Z' })) } as WorkbenchShot;
+    const next = { ...merged, ...selectShotVersion(merged, 'ver_old') } as WorkbenchShot;
+    expect(next.imagePrompt).toBe('我的编辑');
+    expect(next.references?.map((r) => r.storageKey)).toEqual(['cas:elder.png']);
+  });
 });
 
 describe('提交快照（C-09）', () => {
@@ -195,5 +275,42 @@ describe('提交快照（C-09）', () => {
     const next = { ...s, ...patch } as WorkbenchShot;
     expect(shotVersions(next).map((v) => v.id)).toEqual([`ver_${TASK}_1`]);
     expect(reconcileShotSubmissions(next)).toBeNull();
+  });
+});
+
+describe('过期占位回收（C-09 P4）', () => {
+  const TASK = 'tsk_web_stale_1';
+  const pending = (createdAt: string) => ({
+    id: `ver_pending_${TASK}`,
+    storageKey: '',
+    prompt: '跑了一半的提示词',
+    createdAt,
+    status: 'generating' as const,
+    taskId: TASK,
+    source: 'web-submit' as const,
+  });
+
+  it('超过时限的 generating 占位标 failed，提示词保留', () => {
+    const s = shot({ cache: { selectedVersionId: '', versions: [pending('2026-11-29T00:00:00.000Z')] } });
+    const now = Date.parse('2026-11-29T08:00:00.000Z');
+    const patch = expireStaleSubmissions(s, 6 * 60 * 60 * 1000, now);
+    expect(patch).not.toBeNull();
+    const next = { ...s, ...patch } as WorkbenchShot;
+    expect(shotVersions(next)[0]!.status).toBe('failed');
+    expect(shotVersions(next)[0]!.prompt).toBe('跑了一半的提示词');
+  });
+
+  it('还在时限内的占位不动；已完成的版本永不被改', () => {
+    const s = shot({
+      cache: {
+        selectedVersionId: 'ver_a',
+        versions: [
+          version({ id: 'ver_a', storageKey: 'cas:a', prompt: 'p', createdAt: '2026-11-29T00:00:00.000Z' }),
+          pending('2026-11-29T07:30:00.000Z'),
+        ],
+      },
+    });
+    const now = Date.parse('2026-11-29T08:00:00.000Z');
+    expect(expireStaleSubmissions(s, 6 * 60 * 60 * 1000, now)).toBeNull();
   });
 });
